@@ -20,6 +20,7 @@ object FirebaseManager {
 
     // --- Firebase Authentication ---
 
+    @Suppress("unused")
     fun getCurrentUser(): FirebaseUser? = auth.currentUser
 
     fun signIn(
@@ -33,15 +34,7 @@ object FirebaseManager {
                     ?: onResult(Result.failure(Exception("User payload empty.")))
             }
             .addOnFailureListener { exception ->
-                // Fallback to anonymous auth if credentials not registered on remote Firebase Auth console
-                auth.signInAnonymously()
-                    .addOnSuccessListener { anonResult ->
-                        anonResult.user?.let { onResult(Result.success(it)) }
-                            ?: onResult(Result.failure(exception))
-                    }
-                    .addOnFailureListener {
-                        onResult(Result.failure(exception))
-                    }
+                onResult(Result.failure(exception))
             }
     }
 
@@ -56,15 +49,24 @@ object FirebaseManager {
                     ?: onResult(Result.failure(Exception("Registration returned empty user.")))
             }
             .addOnFailureListener { exception ->
-                // Fallback to anonymous authentication if sign up fails due to project auth settings
-                auth.signInAnonymously()
-                    .addOnSuccessListener { anonResult ->
-                        anonResult.user?.let { onResult(Result.success(it)) }
-                            ?: onResult(Result.failure(exception))
-                    }
-                    .addOnFailureListener {
-                        onResult(Result.failure(exception))
-                    }
+                onResult(Result.failure(exception))
+            }
+    }
+
+    fun updateAuthPassword(
+        email: String,
+        oldPass: String,
+        newPass: String,
+        onResult: ((Result<Unit>) -> Unit)? = null
+    ) {
+        auth.signInWithEmailAndPassword(email, oldPass)
+            .addOnSuccessListener { result ->
+                result.user?.updatePassword(newPass)
+                    ?.addOnSuccessListener { onResult?.invoke(Result.success(Unit)) }
+                    ?.addOnFailureListener { e -> onResult?.invoke(Result.failure(e)) }
+            }
+            .addOnFailureListener { e ->
+                onResult?.invoke(Result.failure(e))
             }
     }
 
@@ -74,6 +76,7 @@ object FirebaseManager {
      * CREATE / WRITE Operation: Saves a user account to Firestore collection "users"
      */
     fun saveUserToFirebase(user: User, onComplete: ((Boolean) -> Unit)? = null) {
+        val targetDocId = if (user.userId.isNotBlank()) user.userId else user.email.lowercase()
         val userData = hashMapOf(
             "userId" to user.userId,
             "prefix" to user.prefix,
@@ -82,13 +85,45 @@ object FirebaseManager {
             "lastName" to user.lastName,
             "fullName" to user.fullName,
             "email" to user.email,
+            "password" to user.password,
             "studentId" to (user.studentId ?: ""),
             "role" to user.role.name,
             "createdAt" to user.createdAt
         )
+
         db.collection("users")
-            .document(user.userId)
-            .set(userData, SetOptions.merge())
+            .whereEqualTo("email", user.email)
+            .get()
+            .addOnSuccessListener { querySnapshot ->
+                if (querySnapshot != null && !querySnapshot.isEmpty) {
+                    querySnapshot.documents.forEach { doc ->
+                        doc.reference.set(userData, SetOptions.merge())
+                    }
+                    onComplete?.invoke(true)
+                } else {
+                    db.collection("users")
+                        .document(targetDocId)
+                        .set(userData, SetOptions.merge())
+                        .addOnSuccessListener { onComplete?.invoke(true) }
+                        .addOnFailureListener { onComplete?.invoke(false) }
+                }
+            }
+            .addOnFailureListener {
+                db.collection("users")
+                    .document(targetDocId)
+                    .set(userData, SetOptions.merge())
+                    .addOnSuccessListener { onComplete?.invoke(true) }
+                    .addOnFailureListener { onComplete?.invoke(false) }
+            }
+    }
+
+    /**
+     * DELETE Operation: Removes a user document from Firestore collection "users"
+     */
+    fun deleteUserDocumentFromFirebase(userId: String, onComplete: ((Boolean) -> Unit)? = null) {
+        db.collection("users")
+            .document(userId)
+            .delete()
             .addOnSuccessListener { onComplete?.invoke(true) }
             .addOnFailureListener { onComplete?.invoke(false) }
     }
@@ -102,7 +137,7 @@ object FirebaseManager {
             val list = snapshot.documents.mapNotNull { doc ->
                 try {
                     val roleStr = doc.getString("role") ?: UserRole.STUDENT.name
-                    val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.STUDENT }
+                    val role = try { UserRole.valueOf(roleStr) } catch (_: Exception) { UserRole.STUDENT }
                     User(
                         userId = doc.getString("userId") ?: doc.id,
                         prefix = doc.getString("prefix") ?: "",
@@ -110,11 +145,12 @@ object FirebaseManager {
                         middleName = doc.getString("middleName") ?: "",
                         lastName = doc.getString("lastName") ?: "",
                         email = doc.getString("email") ?: "",
+                        password = doc.getString("password") ?: "StudentPass@123",
                         studentId = doc.getString("studentId"),
                         role = role,
                         createdAt = doc.getLong("createdAt") ?: System.currentTimeMillis()
                     )
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     null
                 }
             }
@@ -150,6 +186,7 @@ object FirebaseManager {
     /**
      * READ Operation: Fetches equipment list from Firestore collection "equipment"
      */
+    @Suppress("unused")
     fun fetchEquipmentFromFirebase(onResult: (List<Equipment>) -> Unit) {
         db.collection("equipment")
             .get()
@@ -166,7 +203,7 @@ object FirebaseManager {
                             maxDurationHours = doc.getLong("maxDurationHours")?.toInt() ?: 1,
                             isActive = doc.getBoolean("isActive") ?: true
                         )
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         null
                     }
                 }
@@ -195,7 +232,7 @@ object FirebaseManager {
                         maxDurationHours = doc.getLong("maxDurationHours")?.toInt() ?: 1,
                         isActive = doc.getBoolean("isActive") ?: true
                     )
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     null
                 }
             }
@@ -207,14 +244,16 @@ object FirebaseManager {
 
     // --- Firebase Firestore: Reservations Collection Operations ---
 
-    private val reservationDateFormat = SimpleDateFormat("MMM dd, yyyy h:mm a", Locale.getDefault())
+    private fun formatDateTime(timeMs: Long): String {
+        return SimpleDateFormat("MMM dd, yyyy h:mm a", Locale.getDefault()).format(Date(timeMs))
+    }
 
     /**
      * CREATE / WRITE Operation: Saves a reservation record to Firestore collection "reservations"
      */
     fun saveReservationToFirebase(reservation: Reservation, onComplete: ((Boolean) -> Unit)? = null) {
-        val startFormatted = reservationDateFormat.format(Date(reservation.startAt))
-        val endFormatted = reservationDateFormat.format(Date(reservation.endAt))
+        val startFormatted = formatDateTime(reservation.startAt)
+        val endFormatted = formatDateTime(reservation.endAt)
         val resData = hashMapOf(
             "reservationId" to reservation.reservationId,
             "userId" to reservation.userId,
@@ -254,6 +293,7 @@ object FirebaseManager {
     /**
      * READ Operation: Fetches reservations list from Firestore collection "reservations"
      */
+    @Suppress("unused")
     fun fetchReservationsFromFirebase(onResult: (List<Reservation>) -> Unit) {
         db.collection("reservations")
             .get()
@@ -261,7 +301,7 @@ object FirebaseManager {
                 val list = snapshot.documents.mapNotNull { doc ->
                     try {
                         val statusStr = doc.getString("status") ?: ReservationStatus.RESERVED.name
-                        val status = try { ReservationStatus.valueOf(statusStr) } catch (e: Exception) { ReservationStatus.RESERVED }
+                        val status = try { ReservationStatus.valueOf(statusStr) } catch (_: Exception) { ReservationStatus.RESERVED }
                         Reservation(
                             reservationId = doc.getString("reservationId") ?: doc.id,
                             userId = doc.getString("userId") ?: "",
@@ -277,7 +317,7 @@ object FirebaseManager {
                             returnedAt = doc.getLong("returnedAt"),
                             cancelReason = doc.getString("cancelReason")
                         )
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         null
                     }
                 }
@@ -297,7 +337,7 @@ object FirebaseManager {
             val list = snapshot.documents.mapNotNull { doc ->
                 try {
                     val statusStr = doc.getString("status") ?: ReservationStatus.RESERVED.name
-                    val status = try { ReservationStatus.valueOf(statusStr) } catch (e: Exception) { ReservationStatus.RESERVED }
+                    val status = try { ReservationStatus.valueOf(statusStr) } catch (_: Exception) { ReservationStatus.RESERVED }
                     Reservation(
                         reservationId = doc.getString("reservationId") ?: doc.id,
                         userId = doc.getString("userId") ?: "",
@@ -313,7 +353,7 @@ object FirebaseManager {
                         returnedAt = doc.getLong("returnedAt"),
                         cancelReason = doc.getString("cancelReason")
                     )
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     null
                 }
             }

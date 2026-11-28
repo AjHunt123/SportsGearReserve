@@ -27,6 +27,7 @@ object SportsRepository {
             middleName = "",
             lastName = "Fornolles",
             email = "student@uc.edu.ph",
+            password = "StudentPass@123",
             studentId = "17425546",
             role = UserRole.STUDENT
         )
@@ -37,6 +38,7 @@ object SportsRepository {
             middleName = "Clara",
             lastName = "Santos",
             email = "maria@uc.edu.ph",
+            password = "StudentPass@123",
             studentId = "17425001",
             role = UserRole.STUDENT
         )
@@ -47,6 +49,7 @@ object SportsRepository {
             middleName = "",
             lastName = "Admin",
             email = "staff@uc.edu.ph",
+            password = "StaffPass@123",
             studentId = null,
             role = UserRole.STAFF
         )
@@ -214,7 +217,9 @@ object SportsRepository {
             FirebaseManager.listenToUsers { remoteUsers ->
                 if (remoteUsers.isNotEmpty()) {
                     remoteUsers.forEach { remoteUser ->
-                        val idx = users.indexOfFirst { it.userId == remoteUser.userId }
+                        val idx = users.indexOfFirst {
+                            it.email.equals(remoteUser.email, ignoreCase = true) || it.userId == remoteUser.userId
+                        }
                         if (idx != -1) {
                             users[idx] = remoteUser
                         } else {
@@ -249,7 +254,7 @@ object SportsRepository {
                     }
                 }
             }
-        } catch (e: Throwable) {
+        } catch (_: Throwable) {
             // Safe fallback for unmocked Android JVM environment during unit tests
         }
     }
@@ -267,10 +272,11 @@ object SportsRepository {
         middleName: String,
         lastName: String,
         email: String,
+        password: String,
         studentId: String
     ): Result<User> {
-        if (firstName.isBlank() || lastName.isBlank() || email.isBlank() || studentId.isBlank()) {
-            return Result.failure(IllegalArgumentException("First name, last name, email, and student ID are required."))
+        if (firstName.isBlank() || lastName.isBlank() || email.isBlank() || password.isBlank() || studentId.isBlank()) {
+            return Result.failure(IllegalArgumentException("First name, last name, email, password, and student ID are required."))
         }
         if (users.any { it.email.equals(email, ignoreCase = true) }) {
             return Result.failure(IllegalArgumentException("An account with this email already exists."))
@@ -282,6 +288,7 @@ object SportsRepository {
             middleName = middleName.trim(),
             lastName = lastName.trim(),
             email = email.trim(),
+            password = password.trim(),
             studentId = studentId.trim(),
             role = UserRole.STUDENT
         )
@@ -289,9 +296,37 @@ object SportsRepository {
 
         try {
             FirebaseManager.saveUserToFirebase(newUser)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
 
         return Result.success(newUser)
+    }
+
+    fun addOrUpdateUser(user: User) {
+        users.removeAll { it.email.equals(user.email, ignoreCase = true) || it.userId == user.userId }
+        users.add(user)
+        try {
+            FirebaseManager.saveUserToFirebase(user)
+        } catch (_: Throwable) {}
+    }
+
+    fun resetUserPassword(email: String, newPassword: String): Result<User> {
+        val matches = users.filter { it.email.equals(email, ignoreCase = true) }
+        if (matches.isEmpty()) {
+            return Result.failure(IllegalArgumentException("No registered account found with email: $email"))
+        }
+
+        users.indices.forEach { i ->
+            if (users[i].email.equals(email, ignoreCase = true)) {
+                val updated = users[i].copy(password = newPassword.trim())
+                users[i] = updated
+                try {
+                    FirebaseManager.saveUserToFirebase(updated)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        val finalUser = users.find { it.email.equals(email, ignoreCase = true) }!!
+        return Result.success(finalUser)
     }
 
     // --- Equipment ---
@@ -391,7 +426,7 @@ object SportsRepository {
         reservations.add(0, newReservation)
         try {
             FirebaseManager.saveReservationToFirebase(newReservation)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(newReservation)
     }
 
@@ -419,7 +454,7 @@ object SportsRepository {
         reservations[index] = updated
         try {
             FirebaseManager.saveReservationToFirebase(updated)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(Unit)
     }
 
@@ -439,7 +474,7 @@ object SportsRepository {
         reservations[index] = updated
         try {
             FirebaseManager.saveReservationToFirebase(updated)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(Unit)
     }
 
@@ -459,7 +494,7 @@ object SportsRepository {
         reservations[index] = updated
         try {
             FirebaseManager.saveReservationToFirebase(updated)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(Unit)
     }
 
@@ -482,7 +517,7 @@ object SportsRepository {
         reservations[index] = updated
         try {
             FirebaseManager.saveReservationToFirebase(updated)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(Unit)
     }
 
@@ -498,7 +533,7 @@ object SportsRepository {
         reservations.removeAt(index)
         try {
             FirebaseManager.deleteReservationFromFirebase(reservationId)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(Unit)
     }
 
@@ -545,7 +580,7 @@ object SportsRepository {
 
         try {
             FirebaseManager.saveEquipmentToFirebase(updatedEq)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(updatedEq)
     }
 
@@ -559,7 +594,7 @@ object SportsRepository {
 
         try {
             FirebaseManager.saveEquipmentToFirebase(updated)
-        } catch (e: Throwable) {}
+        } catch (_: Throwable) {}
         return Result.success(updated)
     }
 

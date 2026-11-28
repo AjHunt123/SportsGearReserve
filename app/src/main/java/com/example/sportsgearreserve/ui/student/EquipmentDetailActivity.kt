@@ -2,25 +2,28 @@ package com.example.sportsgearreserve.ui.student
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
-import android.view.View
+import android.text.Editable
+import android.text.TextWatcher
 import android.widget.Toast
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.content.ContextCompat
-import com.example.sportsgearreserve.R
 import com.example.sportsgearreserve.data.SessionManager
 import com.example.sportsgearreserve.data.SportsRepository
 import com.example.sportsgearreserve.databinding.ActivityEquipmentDetailBinding
 import com.example.sportsgearreserve.models.Equipment
+import com.example.sportsgearreserve.models.User
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 class EquipmentDetailActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityEquipmentDetailBinding
     private lateinit var sessionManager: SessionManager
+    private var currentUser: User? = null
     private var equipment: Equipment? = null
 
     private val selectedCalendar = Calendar.getInstance()
@@ -29,7 +32,8 @@ class EquipmentDetailActivity : AppCompatActivity() {
     private var endHour = 16
     private var endMinute = 0
 
-    private val dateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+    private fun formatDate(date: Date): String = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(date)
+    private fun parseDate(dateStr: String): Date = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).parse(dateStr)!!
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,15 +41,11 @@ class EquipmentDetailActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         sessionManager = SessionManager(this)
+        currentUser = sessionManager.getUser()
 
-        val equipmentId = intent.getStringExtra("EQUIPMENT_ID")
-        if (equipmentId.isNullOrBlank()) {
-            Toast.makeText(this, "Invalid equipment selected.", Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
+        val equipmentId = intent.getStringExtra("EXTRA_EQUIPMENT_ID")
+        equipment = equipmentId?.let { SportsRepository.getEquipmentById(it) }
 
-        equipment = SportsRepository.getEquipmentById(equipmentId)
         if (equipment == null) {
             Toast.makeText(this, "Equipment not found.", Toast.LENGTH_SHORT).show()
             finish()
@@ -53,34 +53,38 @@ class EquipmentDetailActivity : AppCompatActivity() {
         }
 
         setupToolbar()
-        populateEquipmentInfo()
-        setupDateTimeDefaults()
+        populateEquipmentDetails()
+        setupDefaultTimes()
         setupPickers()
-        setupButtons()
+        setupTextWatchers()
+        setupSubmitButton()
+        recalculateAndCheckAvailability()
     }
 
     private fun setupToolbar() {
+        setSupportActionBar(binding.toolbar)
+        supportActionBar?.setDisplayHomeAsUpEnabled(true)
         binding.toolbar.setNavigationOnClickListener { finish() }
     }
 
-    private fun populateEquipmentInfo() {
+    private fun populateEquipmentDetails() {
         val eq = equipment ?: return
         binding.tvEqName.text = eq.name
         binding.tvEqCategory.text = "Category: ${eq.category}"
         binding.tvEqDescription.text = eq.description
-        binding.tvTotalStock.text = "Total Stock: ${eq.totalQuantity} units"
-        binding.tvLimits.text = "Max ${eq.maxPerStudent}/student | Max ${eq.maxDurationHours}h"
+        binding.tvTotalStock.text = "Total Inventory Quantity: ${eq.totalQuantity} units"
+        binding.tvLimits.text = "Limits: Max ${eq.maxPerStudent} units per student | Max duration ${eq.maxDurationHours} hours"
     }
 
-    private fun setupDateTimeDefaults() {
-        // Set default date to today or tomorrow if late
-        selectedCalendar.add(Calendar.HOUR_OF_DAY, 1)
-        startHour = selectedCalendar.get(Calendar.HOUR_OF_DAY)
+    private fun setupDefaultTimes() {
+        // Default: 2 hours from now
+        selectedCalendar.timeInMillis = System.currentTimeMillis()
+        startHour = selectedCalendar.get(Calendar.HOUR_OF_DAY) + 1
         startMinute = 0
         endHour = (startHour + 2) % 24
         endMinute = 0
 
-        binding.etDate.setText(dateFormatter.format(selectedCalendar.time))
+        binding.etDate.setText(formatDate(selectedCalendar.time))
         binding.etStartTime.setText(String.format(Locale.getDefault(), "%02d:00", startHour))
         binding.etEndTime.setText(String.format(Locale.getDefault(), "%02d:00", endHour))
     }
@@ -91,7 +95,7 @@ class EquipmentDetailActivity : AppCompatActivity() {
                 selectedCalendar.set(Calendar.YEAR, year)
                 selectedCalendar.set(Calendar.MONTH, month)
                 selectedCalendar.set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                binding.etDate.setText(dateFormatter.format(selectedCalendar.time))
+                binding.etDate.setText(formatDate(selectedCalendar.time))
             }
             DatePickerDialog(
                 this,
@@ -99,10 +103,7 @@ class EquipmentDetailActivity : AppCompatActivity() {
                 selectedCalendar.get(Calendar.YEAR),
                 selectedCalendar.get(Calendar.MONTH),
                 selectedCalendar.get(Calendar.DAY_OF_MONTH)
-            ).apply {
-                datePicker.minDate = System.currentTimeMillis() - 1000
-                show()
-            }
+            ).show()
         }
 
         binding.etStartTime.setOnClickListener {
@@ -122,33 +123,40 @@ class EquipmentDetailActivity : AppCompatActivity() {
         }
     }
 
-    private fun setupButtons() {
-        binding.btnCheckAvailability.setOnClickListener {
-            calculateAndDisplayAvailability()
+    private fun setupTextWatchers() {
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                recalculateAndCheckAvailability()
+            }
+            override fun afterTextChanged(s: Editable?) {}
         }
 
-        binding.btnSubmitReservation.setOnClickListener {
-            handleReservationSubmit()
-        }
+        binding.etDate.addTextChangedListener(watcher)
+        binding.etStartTime.addTextChangedListener(watcher)
+        binding.etEndTime.addTextChangedListener(watcher)
+        binding.etQuantity.addTextChangedListener(watcher)
     }
 
-    private fun getTimestamps(): Pair<Long, Long>? {
+    private fun recalculateAndCheckAvailability(): LongArray? {
         val dateStr = binding.etDate.text.toString().trim()
+        val eq = equipment ?: return null
+
         if (dateStr.isBlank()) {
-            Toast.makeText(this, "Please select a date.", Toast.LENGTH_SHORT).show()
+            binding.tvAvailabilityResult.text = "Available Units: Select date & time"
             return null
         }
 
         try {
             val calStart = Calendar.getInstance()
-            calStart.time = dateFormatter.parse(dateStr)!!
+            calStart.time = parseDate(dateStr)
             calStart.set(Calendar.HOUR_OF_DAY, startHour)
             calStart.set(Calendar.MINUTE, startMinute)
             calStart.set(Calendar.SECOND, 0)
             calStart.set(Calendar.MILLISECOND, 0)
 
             val calEnd = Calendar.getInstance()
-            calEnd.time = dateFormatter.parse(dateStr)!!
+            calEnd.time = parseDate(dateStr)
             calEnd.set(Calendar.HOUR_OF_DAY, endHour)
             calEnd.set(Calendar.MINUTE, endMinute)
             calEnd.set(Calendar.SECOND, 0)
@@ -158,78 +166,65 @@ class EquipmentDetailActivity : AppCompatActivity() {
             var endAt = calEnd.timeInMillis
 
             if (endAt <= startAt) {
-                // Handle midnight crossover if end time is earlier
-                calEnd.add(Calendar.DAY_OF_MONTH, 1)
-                endAt = calEnd.timeInMillis
+                endAt += 24 * 3600_000L
             }
 
-            return Pair(startAt, endAt)
-        } catch (e: Exception) {
-            Toast.makeText(this, "Invalid date/time format.", Toast.LENGTH_SHORT).show()
+            val availableStock = SportsRepository.calculateAvailableQuantity(eq.equipmentId, startAt, endAt)
+            binding.tvAvailabilityResult.text = "Available Units for Selected Window: $availableStock of ${eq.totalQuantity}"
+
+            if (availableStock > 0) {
+                binding.tvAvailabilityResult.setTextColor(Color.parseColor("#15803D")) // Green
+            } else {
+                binding.tvAvailabilityResult.setTextColor(Color.parseColor("#C62828")) // Red
+            }
+
+            return longArrayOf(startAt, endAt, availableStock.toLong())
+        } catch (_: Exception) {
+            binding.tvAvailabilityResult.text = "Available Units: Invalid date or time format"
             return null
         }
     }
 
-    private fun calculateAndDisplayAvailability() {
-        val eq = equipment ?: return
-        val timestamps = getTimestamps() ?: return
-        val (startAt, endAt) = timestamps
+    private fun setupSubmitButton() {
+        binding.btnSubmitReservation.setOnClickListener {
+            val user = currentUser
+            val eq = equipment
+            if (user == null || eq == null) return@setOnClickListener
 
-        val available = SportsRepository.calculateAvailableQuantity(eq.equipmentId, startAt, endAt)
-        binding.tvAvailabilityResult.visibility = View.VISIBLE
-
-        if (available > 0) {
-            binding.tvAvailabilityResult.text = "AVAILABLE: $available of ${eq.totalQuantity} units are free for this time window."
-            binding.tvAvailabilityResult.setBackgroundColor(ContextCompat.getColor(this, R.color.badge_active_bg))
-            binding.tvAvailabilityResult.setTextColor(ContextCompat.getColor(this, R.color.badge_active_text))
-        } else {
-            binding.tvAvailabilityResult.text = "UNAVAILABLE: All ${eq.totalQuantity} units are reserved/issued during this window."
-            binding.tvAvailabilityResult.setBackgroundColor(ContextCompat.getColor(this, R.color.badge_overdue_bg))
-            binding.tvAvailabilityResult.setTextColor(ContextCompat.getColor(this, R.color.badge_overdue_text))
-        }
-    }
-
-    private fun handleReservationSubmit() {
-        val eq = equipment ?: return
-        val currentUser = sessionManager.getUser()
-        if (currentUser == null) {
-            Toast.makeText(this, "User session expired. Please log in again.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val timestamps = getTimestamps() ?: return
-        val (startAt, endAt) = timestamps
-
-        val qtyStr = binding.etQuantity.text.toString().trim()
-        val quantity = qtyStr.toIntOrNull() ?: 1
-
-        val result = SportsRepository.createReservation(
-            userId = currentUser.userId,
-            studentName = currentUser.fullName,
-            equipmentId = eq.equipmentId,
-            quantity = quantity,
-            startAt = startAt,
-            endAt = endAt
-        )
-
-        result.fold(
-            onSuccess = { reservation ->
-                AlertDialog.Builder(this)
-                    .setTitle("Reservation Confirmed! 🎉")
-                    .setMessage("Your reservation (ID: ${reservation.reservationId}) for ${reservation.quantity} unit(s) of ${eq.name} has been successfully recorded.\n\nStatus: RESERVED")
-                    .setPositiveButton("OK") { _, _ ->
-                        finish()
-                    }
-                    .setCancelable(false)
-                    .show()
-            },
-            onFailure = { error ->
-                AlertDialog.Builder(this)
-                    .setTitle("Reservation Failed")
-                    .setMessage(error.message ?: "Unable to place reservation.")
-                    .setPositiveButton("Close", null)
-                    .show()
+            val timeWindow = recalculateAndCheckAvailability()
+            if (timeWindow == null) {
+                Toast.makeText(this, "Please select valid reservation date and times.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
             }
-        )
+
+            val startAt = timeWindow[0]
+            val endAt = timeWindow[1]
+
+            val qtyStr = binding.etQuantity.text.toString().trim()
+            val qty = qtyStr.toIntOrNull() ?: 1
+
+            val result = SportsRepository.createReservation(
+                userId = user.userId,
+                studentName = user.fullName,
+                equipmentId = eq.equipmentId,
+                quantity = qty,
+                startAt = startAt,
+                endAt = endAt
+            )
+
+            result.fold(
+                onSuccess = {
+                    Toast.makeText(this, "Reservation created successfully!", Toast.LENGTH_SHORT).show()
+                    val intent = Intent(this, StudentMainActivity::class.java)
+                    intent.putExtra("NAVIGATE_TO_TAB", "MY_RESERVATIONS")
+                    intent.flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                    startActivity(intent)
+                    finish()
+                },
+                onFailure = { error ->
+                    Toast.makeText(this, error.message ?: "Failed to create reservation.", Toast.LENGTH_LONG).show()
+                }
+            )
+        }
     }
 }

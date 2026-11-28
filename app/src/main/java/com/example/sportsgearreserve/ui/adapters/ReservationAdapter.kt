@@ -21,7 +21,9 @@ class ReservationAdapter(
     private val onDeleteClick: ((Reservation) -> Unit)? = null
 ) : RecyclerView.Adapter<ReservationAdapter.ReservationViewHolder>() {
 
-    private val dateFormat = SimpleDateFormat("MMM dd, h:mm a", Locale.getDefault())
+    private fun formatDate(timestamp: Long): String {
+        return SimpleDateFormat("MMM dd, h:mm a", Locale.getDefault()).format(Date(timestamp))
+    }
 
     class ReservationViewHolder(val binding: ItemReservationBinding) :
         RecyclerView.ViewHolder(binding.root)
@@ -43,8 +45,8 @@ class ReservationAdapter(
             tvQuantity.text = "Reserved Qty: ${item.quantity} unit(s)"
             tvReservationId.text = "ID: ${item.reservationId}"
 
-            val startStr = dateFormat.format(Date(item.startAt))
-            val endStr = dateFormat.format(Date(item.endAt))
+            val startStr = formatDate(item.startAt)
+            val endStr = formatDate(item.endAt)
             tvTimeWindow.text = "Window: $startStr – $endStr"
 
             // Status Badge Formatting & Colors (Court Energy Palette)

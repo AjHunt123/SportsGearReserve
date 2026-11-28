@@ -9,6 +9,7 @@ data class User(
     val middleName: String = "",
     val lastName: String = "",
     val email: String,
+    val password: String = "Student@123",
     val studentId: String? = null,
     val role: UserRole,
     val createdAt: Long = System.currentTimeMillis()
