@@ -18,6 +18,9 @@ import com.example.sportsgearreserve.models.UserRole
 import com.example.sportsgearreserve.ui.staff.StaffMainActivity
 import com.example.sportsgearreserve.ui.student.StudentMainActivity
 import com.google.android.material.tabs.TabLayout
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class LoginActivity : AppCompatActivity() {
 
@@ -251,9 +254,16 @@ class LoginActivity : AppCompatActivity() {
 
                 FirebaseManager.signUp(email, password) { signUpResult ->
                     signUpResult.fold(
-                        onSuccess = { firebaseUser ->
+                        onSuccess = { _ ->
+                            val cleanName = "$firstName $lastName".lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                            val nameTag = if (cleanName.isNotBlank()) cleanName else email.substringBefore("@").lowercase().replace(Regex("[^a-z0-9]+"), "_")
+                            val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(
+                                Date()
+                            )
+                            val customUserId = "std_${nameTag}_$dateStr"
+
                             val registeredUser = User(
-                                userId = firebaseUser.uid,
+                                userId = customUserId,
                                 prefix = prefix,
                                 firstName = firstName,
                                 middleName = middleName,

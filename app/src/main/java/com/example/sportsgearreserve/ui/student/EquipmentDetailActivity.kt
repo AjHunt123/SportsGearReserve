@@ -43,7 +43,7 @@ class EquipmentDetailActivity : AppCompatActivity() {
         sessionManager = SessionManager(this)
         currentUser = sessionManager.getUser()
 
-        val equipmentId = intent.getStringExtra("EXTRA_EQUIPMENT_ID")
+        val equipmentId = intent.getStringExtra("EXTRA_EQUIPMENT_ID") ?: intent.getStringExtra("EQUIPMENT_ID")
         equipment = equipmentId?.let { SportsRepository.getEquipmentById(it) }
 
         if (equipment == null) {
@@ -120,6 +120,14 @@ class EquipmentDetailActivity : AppCompatActivity() {
                 endMinute = minute
                 binding.etEndTime.setText(String.format(Locale.getDefault(), "%02d:%02d", hourOfDay, minute))
             }, endHour, endMinute, true).show()
+        }
+
+        binding.btnCheckAvailability.setOnClickListener {
+            val window = recalculateAndCheckAvailability()
+            if (window != null) {
+                val available = window[2].toInt()
+                Toast.makeText(this, "Real-time check: $available unit(s) available for selected time window.", Toast.LENGTH_LONG).show()
+            }
         }
     }
 

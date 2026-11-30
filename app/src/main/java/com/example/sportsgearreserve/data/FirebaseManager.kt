@@ -76,9 +76,14 @@ object FirebaseManager {
      * CREATE / WRITE Operation: Saves a user account to Firestore collection "users"
      */
     fun saveUserToFirebase(user: User, onComplete: ((Boolean) -> Unit)? = null) {
-        val targetDocId = if (user.userId.isNotBlank()) user.userId else user.email.lowercase()
+        val targetDocId = when {
+            user.userId.startsWith("std_") || user.userId.startsWith("staff_") -> user.userId
+            user.role == UserRole.STAFF -> "staff_${user.userId.take(6)}"
+            else -> "std_${user.userId.take(6)}"
+        }
+
         val userData = hashMapOf(
-            "userId" to user.userId,
+            "userId" to targetDocId,
             "prefix" to user.prefix,
             "firstName" to user.firstName,
             "middleName" to user.middleName,
@@ -97,9 +102,15 @@ object FirebaseManager {
             .addOnSuccessListener { querySnapshot ->
                 if (querySnapshot != null && !querySnapshot.isEmpty) {
                     querySnapshot.documents.forEach { doc ->
-                        doc.reference.set(userData, SetOptions.merge())
+                        if (doc.id != targetDocId) {
+                            doc.reference.delete()
+                        }
                     }
-                    onComplete?.invoke(true)
+                    db.collection("users")
+                        .document(targetDocId)
+                        .set(userData, SetOptions.merge())
+                        .addOnSuccessListener { onComplete?.invoke(true) }
+                        .addOnFailureListener { onComplete?.invoke(false) }
                 } else {
                     db.collection("users")
                         .document(targetDocId)

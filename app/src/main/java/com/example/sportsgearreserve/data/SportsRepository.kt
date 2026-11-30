@@ -5,6 +5,9 @@ import com.example.sportsgearreserve.models.Reservation
 import com.example.sportsgearreserve.models.ReservationStatus
 import com.example.sportsgearreserve.models.User
 import com.example.sportsgearreserve.models.UserRole
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 object SportsRepository {
@@ -281,8 +284,13 @@ object SportsRepository {
         if (users.any { it.email.equals(email, ignoreCase = true) }) {
             return Result.failure(IllegalArgumentException("An account with this email already exists."))
         }
+        val cleanName = "$firstName $lastName".lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        val nameTag = if (cleanName.isNotBlank()) cleanName else email.substringBefore("@").lowercase().replace(Regex("[^a-z0-9]+"), "_")
+        val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+        val customUserId = "std_${nameTag}_$dateStr"
+
         val newUser = User(
-            userId = "std_${UUID.randomUUID().toString().take(6)}",
+            userId = customUserId,
             prefix = prefix.trim(),
             firstName = firstName.trim(),
             middleName = middleName.trim(),
@@ -348,7 +356,7 @@ object SportsRepository {
         if (!eq.isActive) return 0
 
         val overlappingReservations = reservations.filter { res ->
-            res.equipmentId == equipmentId &&
+            (res.equipmentId == equipmentId || res.equipmentName.equals(eq.name, ignoreCase = true)) &&
                     res.reservationId != excludeReservationId &&
                     (res.status == ReservationStatus.RESERVED || res.status == ReservationStatus.ISSUED) &&
                     (startAt < res.endAt && endAt > res.startAt)
@@ -410,8 +418,12 @@ object SportsRepository {
             return Result.failure(IllegalStateException("Insufficient stock available for the requested time window. Available units: $availableStock."))
         }
 
+        val cleanEqName = eq.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+        val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(startAt))
+        val customResId = "res_${cleanEqName}_$dateStr"
+
         val newReservation = Reservation(
-            reservationId = "res_${UUID.randomUUID().toString().take(6)}",
+            reservationId = customResId,
             userId = userId,
             studentName = studentName,
             equipmentId = equipmentId,
