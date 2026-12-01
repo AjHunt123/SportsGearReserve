@@ -1,5 +1,6 @@
 package com.example.sportsgearreserve.ui.staff
 
+import android.app.DatePickerDialog
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -14,6 +15,9 @@ import com.example.sportsgearreserve.databinding.FragmentStaffDashboardBinding
 import com.example.sportsgearreserve.models.Reservation
 import com.example.sportsgearreserve.models.ReservationStatus
 import com.example.sportsgearreserve.ui.adapters.ReservationAdapter
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 
 class StaffDashboardFragment : Fragment() {
 
@@ -23,6 +27,9 @@ class StaffDashboardFragment : Fragment() {
     private lateinit var adapter: ReservationAdapter
     private var allReservations = listOf<Reservation>()
     private var currentFilterId = 0
+
+    // Start of the selected day (midnight), or null for all dates (FR-09)
+    private var filterDayStart: Long? = null
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -38,6 +45,7 @@ class StaffDashboardFragment : Fragment() {
 
         setupRecyclerView()
         setupChipListeners()
+        setupDateFilter()
         loadData()
     }
 
@@ -93,14 +101,64 @@ class StaffDashboardFragment : Fragment() {
         filterReservations()
     }
 
+    private fun setupDateFilter() {
+        binding.btnDateFilter.setOnClickListener {
+            val cal = Calendar.getInstance()
+            filterDayStart?.let { cal.timeInMillis = it }
+            DatePickerDialog(
+                requireContext(),
+                { _, year, month, dayOfMonth ->
+                    val picked = Calendar.getInstance()
+                    picked.set(year, month, dayOfMonth, 0, 0, 0)
+                    picked.set(Calendar.MILLISECOND, 0)
+                    filterDayStart = picked.timeInMillis
+                    updateDateFilterLabel()
+                    filterReservations()
+                },
+                cal.get(Calendar.YEAR),
+                cal.get(Calendar.MONTH),
+                cal.get(Calendar.DAY_OF_MONTH)
+            ).show()
+        }
+        binding.btnClearDate.setOnClickListener {
+            filterDayStart = null
+            updateDateFilterLabel()
+            filterReservations()
+        }
+        updateDateFilterLabel()
+    }
+
+    private fun updateDateFilterLabel() {
+        val dayStart = filterDayStart
+        if (dayStart == null) {
+            binding.btnDateFilter.text = "Date: All dates"
+            binding.btnClearDate.visibility = View.GONE
+        } else {
+            val label = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).format(dayStart)
+            binding.btnDateFilter.text = "Date: $label"
+            binding.btnClearDate.visibility = View.VISIBLE
+        }
+    }
+
+    /** True if the reservation's window touches the selected day. */
+    private fun isOnSelectedDay(reservation: Reservation): Boolean {
+        val dayStart = filterDayStart ?: return true
+        val dayEnd = Calendar.getInstance().apply {
+            timeInMillis = dayStart
+            add(Calendar.DAY_OF_MONTH, 1)
+        }.timeInMillis
+        return reservation.startAt < dayEnd && reservation.endAt > dayStart
+    }
+
     private fun filterReservations() {
-        val filtered = when (currentFilterId) {
+        val byStatus = when (currentFilterId) {
             binding.chipStaffOverdue.id -> allReservations.filter { it.isOverdue }
             binding.chipStaffReserved.id -> allReservations.filter { it.status == ReservationStatus.RESERVED }
             binding.chipStaffIssued.id -> allReservations.filter { it.status == ReservationStatus.ISSUED }
             binding.chipStaffHistory.id -> allReservations.filter { it.status == ReservationStatus.RETURNED || it.status == ReservationStatus.CANCELLED }
             else -> allReservations
         }
+        val filtered = byStatus.filter { isOnSelectedDay(it) }
 
         adapter.updateList(filtered)
 

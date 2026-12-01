@@ -1,9 +1,261 @@
 rules_version = '2';
 
+// SportsGear Reserve - Cloud Firestore security rules
+// Publish these in Firebase Console > Firestore Database > Rules.
+//
+// Collections and document ID formats
+//   users/{user_<lastname>_<studentid>}   profile + role, e.g. users/user_fornolles_23231212
+//   uidIndex/{uid}                        maps a Firebase Auth UID to its users/ document ID
+//   equipment/{id}                        inventory, staff-managed
+//   reservations/{RES-<yyyyMMdd>-<0001>}  full reservation records
+//   counters/{reservations_<yyyyMMdd>}    last reservation number used that day
+//   bookingSlots/{reservationId}          public copy of an active reservation (no names or
+//                                         student IDs), used to calculate availability
+//   equipmentLocks/{eqId}                 version counter bumped by every new reservation, so
+//                                         two reservations for the same equipment cannot be
+//                                         saved at once from stale data
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if true;
+
+    // ---------------------------------------------------------------- helpers
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(userDocId) {
+      return /databases/$(database)/documents/users/$(userDocId);
+    }
+
+    function uidIndexPath(uid) {
+      return /databases/$(database)/documents/uidIndex/$(uid);
+    }
+
+    function equipmentPath(eqId) {
+      return /databases/$(database)/documents/equipment/$(eqId);
+    }
+
+    function reservationPath(resId) {
+      return /databases/$(database)/documents/reservations/$(resId);
+    }
+
+    function slotPath(resId) {
+      return /databases/$(database)/documents/bookingSlots/$(resId);
+    }
+
+    function lockPath(eqId) {
+      return /databases/$(database)/documents/equipmentLocks/$(eqId);
+    }
+
+    function counterPath(counterId) {
+      return /databases/$(database)/documents/counters/$(counterId);
+    }
+
+    // users/ document ID of the signed-in account (from uidIndex)
+    function myUserDocId() {
+      return get(uidIndexPath(request.auth.uid)).data.userDocId;
+    }
+
+    // Staff role comes only from the user's Firestore profile (FR-01)
+    function isStaff() {
+      return signedIn()
+        && exists(uidIndexPath(request.auth.uid))
+        && exists(userPath(myUserDocId()))
+        && get(userPath(myUserDocId())).data.role == 'STAFF';
+    }
+
+    function validEquipment(d) {
+      return d.name is string && d.name.size() > 0
+        && d.category is string && d.category.size() > 0
+        && d.totalQuantity is int && d.totalQuantity > 0
+        && d.maxPerStudent is int && d.maxPerStudent > 0
+        && d.maxDurationHours is int && d.maxDurationHours > 0
+        && d.isActive is bool;
+    }
+
+    // BR-03, BR-04 and ownership for a new reservation
+    function validNewReservation(d) {
+      let equip = get(equipmentPath(d.equipmentId)).data;
+      return d.ownerUid == request.auth.uid
+        && d.userId == myUserDocId()
+        && d.status == 'RESERVED'
+        && equip.isActive == true
+        && d.quantity is int && d.quantity >= 1 && d.quantity <= equip.maxPerStudent
+        && d.startAt is int && d.endAt is int
+        && d.endAt > d.startAt
+        && d.startAt > request.time.toMillis() - 120000
+        && d.endAt - d.startAt <= equip.maxDurationHours * 3600000
+        && d.issuedAt == null && d.returnedAt == null && d.cancelReason == null;
+    }
+
+    // The same write must bump the equipment's lock version by exactly 1 (concurrency check)
+    function lockBumped(eqId) {
+      let before = exists(lockPath(eqId)) ? get(lockPath(eqId)).data.version : 0;
+      return getAfter(lockPath(eqId)).data.version == before + 1;
+    }
+
+    // The same write must take the next number from counters/reservations_<yyyyMMdd>
+    // and record this reservation ID as the last one issued
+    function counterBumped(resId) {
+      let counter = counterPath('reservations_' + resId.split('-')[1]);
+      let before = exists(counter) ? get(counter).data.lastNumber : 0;
+      let after = getAfter(counter).data;
+      return after.lastNumber == before + 1 && after.lastId == resId;
+    }
+
+    // The same write must create a matching active booking slot (so it counts for availability)
+    function slotMatches(resId, d) {
+      let slot = getAfter(slotPath(resId)).data;
+      return slot.active == true
+        && slot.ownerUid == d.ownerUid
+        && slot.equipmentId == d.equipmentId
+        && slot.quantity == d.quantity
+        && slot.startAt == d.startAt
+        && slot.endAt == d.endAt;
+    }
+
+    function onlyStatusFieldsChange() {
+      return request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(['status', 'issuedAt', 'returnedAt', 'cancelReason']);
+    }
+
+    // BR-05: RESERVED -> ISSUED -> RETURNED, or RESERVED -> CANCELLED with a reason (FR-10, FR-12)
+    function validStaffTransition() {
+      let fromStatus = resource.data.status;
+      let toStatus = request.resource.data.status;
+      return isStaff() && onlyStatusFieldsChange() && (
+        (fromStatus == 'RESERVED' && toStatus == 'ISSUED')
+        || (fromStatus == 'ISSUED' && toStatus == 'RETURNED')
+        || (fromStatus == 'RESERVED' && toStatus == 'CANCELLED'
+            && request.resource.data.cancelReason is string
+            && request.resource.data.cancelReason.size() > 0)
+      );
+    }
+
+    // BR-06 / FR-07: a student may cancel only their own RESERVED booking before it starts
+    function validOwnerCancel() {
+      return signedIn()
+        && resource.data.ownerUid == request.auth.uid
+        && resource.data.status == 'RESERVED'
+        && request.resource.data.status == 'CANCELLED'
+        && request.time.toMillis() < resource.data.startAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelReason']);
+    }
+
+    // ---------------------------------------------------------------- users
+
+    match /users/{userDocId} {
+      allow read: if signedIn()
+        && (resource.data.authUid == request.auth.uid || isStaff());
+
+      // Registration: users/user_<lastname>_<studentid>, only as STUDENT, never a password,
+      // and written together with uidIndex/{uid} pointing back to it. If the ID is already
+      // taken this counts as an update and is refused (one profile per student).
+      allow create: if signedIn()
+        && userDocId.matches('user_[a-z0-9]+_[a-z0-9]+')
+        && request.resource.data.userId == userDocId
+        && request.resource.data.authUid == request.auth.uid
+        && request.resource.data.role == 'STUDENT'
+        && !('password' in request.resource.data)
+        && getAfter(uidIndexPath(request.auth.uid)).data.userDocId == userDocId;
+
+      // Owners may only change their display name fields; role, IDs and email never change
+      // from the app (staff are promoted in the Firebase console)
+      allow update: if signedIn()
+        && resource.data.authUid == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['prefix', 'firstName', 'middleName', 'fullName']);
+
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- uid index
+
+    match /uidIndex/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isStaff());
+
+      // Created once at registration, in the same write as the users/ profile it points to
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.userDocId is string
+        && getAfter(userPath(request.resource.data.userDocId)).data.authUid == uid;
+
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------- equipment
+
+    match /equipment/{eqId} {
+      allow read: if signedIn();
+      allow create, update: if isStaff() && validEquipment(request.resource.data);
+      allow delete: if isStaff();
+    }
+
+    // ---------------------------------------------------------------- reservations
+
+    match /reservations/{resId} {
+      // Students see only their own reservations; staff see all (FR-06, FR-09)
+      allow read: if (signedIn() && resource.data.ownerUid == request.auth.uid) || isStaff();
+
+      allow create: if signedIn()
+        && resId.matches('RES-[0-9]{8}-[0-9]{4,}')
+        && request.resource.data.reservationId == resId
+        && validNewReservation(request.resource.data)
+        && lockBumped(request.resource.data.equipmentId)
+        && counterBumped(resId)
+        && slotMatches(resId, request.resource.data);
+
+      allow update: if validStaffTransition() || validOwnerCancel();
+
+      // Only finished records can be removed, and only by staff
+      allow delete: if isStaff() && resource.data.status in ['RETURNED', 'CANCELLED'];
+    }
+
+    // ---------------------------------------------------------------- reservation counters
+
+    match /counters/{counterId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && counterId.matches('reservations_[0-9]{8}')
+        && request.resource.data.lastNumber == 1
+        && request.resource.data.lastId is string;
+      allow update: if signedIn()
+        && request.resource.data.lastNumber == resource.data.lastNumber + 1
+        && request.resource.data.lastId is string;
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------- booking slots
+
+    match /bookingSlots/{resId} {
+      allow read: if signedIn();
+
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.active == true
+        && getAfter(reservationPath(resId)).data.ownerUid == request.auth.uid;
+
+      // A slot can only be switched off, and only when its reservation is cancelled/returned
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['active'])
+        && request.resource.data.active == false
+        && (
+          (isStaff() && getAfter(reservationPath(resId)).data.status in ['CANCELLED', 'RETURNED'])
+          || (signedIn()
+              && resource.data.ownerUid == request.auth.uid
+              && getAfter(reservationPath(resId)).data.status == 'CANCELLED')
+        );
+
+      allow delete: if isStaff();
+    }
+
+    // ---------------------------------------------------------------- equipment locks
+
+    match /equipmentLocks/{eqId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.version == 1;
+      allow update: if signedIn() && request.resource.data.version == resource.data.version + 1;
+      allow delete: if false;
     }
   }
 }

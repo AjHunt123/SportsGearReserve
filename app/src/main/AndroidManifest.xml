@@ -41,11 +41,6 @@
             android:exported="false"
             android:label="Staff Portal" />
 
-        <!-- Redirect activity -->
-        <activity
-            android:name=".MainActivity"
-            android:exported="false" />
-
     </application>
 
 </manifest>

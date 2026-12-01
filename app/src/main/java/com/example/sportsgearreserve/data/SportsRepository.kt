@@ -1,23 +1,62 @@
 package com.example.sportsgearreserve.data
 
+import com.example.sportsgearreserve.models.BookingSlot
 import com.example.sportsgearreserve.models.Equipment
 import com.example.sportsgearreserve.models.Reservation
 import com.example.sportsgearreserve.models.ReservationStatus
 import com.example.sportsgearreserve.models.User
 import com.example.sportsgearreserve.models.UserRole
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.UUID
 
+/**
+ * Single source of data for the screens.
+ *
+ * - On a phone (Firebase available): lists are filled by Firestore listeners that start
+ *   when a user signs in (startSession) and stop when they sign out (endSession).
+ *   Firestore is the source of truth; nothing is seeded or uploaded automatically.
+ * - In plain JVM unit tests (Firebase not available): the repository runs in local mode
+ *   with in-memory sample data, so every business rule can be tested without a device.
+ *
+ * All business rules (BR-01 to BR-06) are checked here before anything is written, and
+ * the Firestore security rules enforce them again on the server.
+ */
 object SportsRepository {
 
     private val users = mutableListOf<User>()
     private val equipmentList = mutableListOf<Equipment>()
     private val reservations = mutableListOf<Reservation>()
+    private val activeSlots = mutableListOf<BookingSlot>()
+
+    // Declared before init {} so seedMockData() is not overwritten by this initializer
+    /** IDs of the 5 sample reservations, in the order listed in seedMockData (tests use these). */
+    internal var sampleReservationIds: List<String> = emptyList()
+        private set
 
     // Screens register here so they can redraw when Firestore sends new data
     private val changeListeners = mutableListOf<() -> Unit>()
+
+    /** Set by the main activities to show background save errors as a Toast. */
+    var onSyncError: ((String) -> Unit)? = null
+
+    private val firebaseMode: Boolean
+    private var sessionUser: User? = null
+    private val listenerRemovers = mutableListOf<() -> Unit>()
+
+    init {
+        firebaseMode = try {
+            FirebaseManager.ensureAvailable()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+        if (!firebaseMode) seedMockData()
+    }
+
+    fun isUsingFirebase(): Boolean = firebaseMode
+
+    // ------------------------------------------------------------------
+    // Change listeners
+    // ------------------------------------------------------------------
 
     fun addChangeListener(listener: () -> Unit) {
         if (!changeListeners.contains(listener)) changeListeners.add(listener)
@@ -31,543 +70,88 @@ object SportsRepository {
         changeListeners.toList().forEach { it() }
     }
 
-    init {
-        seedMockData()
-        syncWithFirebase()
+    private fun reportError(message: String) {
+        onSyncError?.invoke(message)
     }
 
-    private fun seedMockData() {
-        // Users
-        val student1 = User(
-            userId = "std_1",
-            prefix = "Mr.",
-            firstName = "Aljohn",
-            middleName = "",
-            lastName = "Fornolles",
-            email = "student@uc.edu.ph",
-            password = "StudentPass@123",
-            studentId = "17425546",
-            role = UserRole.STUDENT
-        )
-        val student2 = User(
-            userId = "std_2",
-            prefix = "Ms.",
-            firstName = "Maria",
-            middleName = "Clara",
-            lastName = "Santos",
-            email = "maria@uc.edu.ph",
-            password = "StudentPass@123",
-            studentId = "17425001",
-            role = UserRole.STUDENT
-        )
-        val staff1 = User(
-            userId = "staff_1",
-            prefix = "Mr.",
-            firstName = "Sports Office",
-            middleName = "",
-            lastName = "Admin",
-            email = "staff@uc.edu.ph",
-            password = "StaffPass@123",
-            studentId = null,
-            role = UserRole.STAFF
-        )
-        users.addAll(listOf(student1, student2, staff1))
+    // ------------------------------------------------------------------
+    // Session (Firestore listeners)
+    // ------------------------------------------------------------------
 
-        // Equipment
-        val eq1 = Equipment(
-            equipmentId = "eq_1",
-            name = "Basketball (Molten GG7X)",
-            category = "Balls",
-            description = "Official size 7 indoor/outdoor synthetic leather basketball.",
-            totalQuantity = 10,
-            maxPerStudent = 2,
-            maxDurationHours = 4,
-            isActive = true
-        )
-        val eq2 = Equipment(
-            equipmentId = "eq_2",
-            name = "Volleyball (Mikasa V200W)",
-            category = "Balls",
-            description = "Official competition 18-panel aerodynamically designed volleyball.",
-            totalQuantity = 8,
-            maxPerStudent = 2,
-            maxDurationHours = 4,
-            isActive = true
-        )
-        val eq3 = Equipment(
-            equipmentId = "eq_3",
-            name = "Badminton Racket (Yonex Astrox)",
-            category = "Rackets",
-            description = "Lightweight graphite badminton racket suitable for practice.",
-            totalQuantity = 12,
-            maxPerStudent = 2,
-            maxDurationHours = 3,
-            isActive = true
-        )
-        val eq4 = Equipment(
-            equipmentId = "eq_4",
-            name = "Table Tennis Paddle (Butterfly)",
-            category = "Rackets",
-            description = "Standard table tennis paddle with ITTF-approved rubber.",
-            totalQuantity = 6,
-            maxPerStudent = 2,
-            maxDurationHours = 2,
-            isActive = true
-        )
-        val eq5 = Equipment(
-            equipmentId = "eq_5",
-            name = "Tournament Chess Set",
-            category = "Board Games",
-            description = "Weighted plastic chess pieces with foldable vinyl board.",
-            totalQuantity = 5,
-            maxPerStudent = 1,
-            maxDurationHours = 4,
-            isActive = true
-        )
-        val eq6 = Equipment(
-            equipmentId = "eq_6",
-            name = "Fencing Protective Mask",
-            category = "Protective Gear",
-            description = "CE 350N rated mesh fencing mask for PE practice.",
-            totalQuantity = 4,
-            maxPerStudent = 1,
-            maxDurationHours = 3,
-            isActive = true
-        )
-        equipmentList.addAll(listOf(eq1, eq2, eq3, eq4, eq5, eq6))
+    /**
+     * Starts listening to Firestore for the signed-in user. Staff receive all
+     * reservations; students receive only their own. Safe to call more than once.
+     */
+    fun startSession(user: User) {
+        if (!firebaseMode) return
+        if (sessionUser?.userId == user.userId && listenerRemovers.isNotEmpty()) return
+        endSession()
+        sessionUser = user
 
-        // Timestamps for Mock Reservations
-        val now = System.currentTimeMillis()
-        val hourMs = 3600_000L
-
-        // 1. Upcoming RESERVED reservation for Student 1
-        val res1 = Reservation(
-            reservationId = "res_1",
-            userId = student1.userId,
-            studentName = student1.fullName,
-            equipmentId = eq1.equipmentId,
-            equipmentName = eq1.name,
-            quantity = 2,
-            startAt = now + 2 * hourMs,
-            endAt = now + 5 * hourMs,
-            status = ReservationStatus.RESERVED,
-            createdAt = now - hourMs
+        listenerRemovers += FirebaseManager.listenToEquipment(
+            onUpdate = { list ->
+                equipmentList.replaceWith(list)
+                notifyChanged()
+            },
+            onError = ::reportError
         )
-
-        // 2. Active ISSUED reservation for Student 1
-        val res2 = Reservation(
-            reservationId = "res_2",
-            userId = student1.userId,
-            studentName = student1.fullName,
-            equipmentId = eq3.equipmentId,
-            equipmentName = eq3.name,
-            quantity = 1,
-            startAt = now - hourMs,
-            endAt = now + 2 * hourMs,
-            status = ReservationStatus.ISSUED,
-            createdAt = now - 3 * hourMs,
-            issuedAt = now - hourMs
+        listenerRemovers += FirebaseManager.listenToReservations(
+            ownerUid = if (user.role == UserRole.STAFF) null else user.authUid,
+            onUpdate = { list ->
+                reservations.replaceWith(list)
+                notifyChanged()
+            },
+            onError = ::reportError
         )
-
-        // 3. OVERDUE ISSUED reservation for Student 2
-        val res3 = Reservation(
-            reservationId = "res_3",
-            userId = student2.userId,
-            studentName = student2.fullName,
-            equipmentId = eq2.equipmentId,
-            equipmentName = eq2.name,
-            quantity = 2,
-            startAt = now - 5 * hourMs,
-            endAt = now - 2 * hourMs,
-            status = ReservationStatus.ISSUED,
-            createdAt = now - 6 * hourMs,
-            issuedAt = now - 5 * hourMs
+        listenerRemovers += FirebaseManager.listenToActiveSlots(
+            onUpdate = { list ->
+                activeSlots.replaceWith(list)
+                notifyChanged()
+            },
+            onError = ::reportError
         )
-
-        // 4. Completed RETURNED reservation
-        val res4 = Reservation(
-            reservationId = "res_4",
-            userId = student1.userId,
-            studentName = student1.fullName,
-            equipmentId = eq4.equipmentId,
-            equipmentName = eq4.name,
-            quantity = 1,
-            startAt = now - 24 * hourMs,
-            endAt = now - 22 * hourMs,
-            status = ReservationStatus.RETURNED,
-            createdAt = now - 25 * hourMs,
-            issuedAt = now - 24 * hourMs,
-            returnedAt = now - 22 * hourMs
-        )
-
-        // 5. CANCELLED reservation
-        val res5 = Reservation(
-            reservationId = "res_5",
-            userId = student2.userId,
-            studentName = student2.fullName,
-            equipmentId = eq5.equipmentId,
-            equipmentName = eq5.name,
-            quantity = 1,
-            startAt = now + 24 * hourMs,
-            endAt = now + 26 * hourMs,
-            status = ReservationStatus.CANCELLED,
-            createdAt = now - 2 * hourMs,
-            cancelReason = "Student schedule conflict"
-        )
-
-        reservations.addAll(listOf(res1, res2, res3, res4, res5))
     }
 
-    private fun syncWithFirebase() {
-        try {
-            // Keep a copy of the sample data before the listeners replace the lists
-            val seedUsers = users.toList()
-            val seedEquipment = equipmentList.toList()
-            val seedReservations = reservations.toList()
-
-            // Upload the sample data ONLY the first time (when the collection is still empty).
-            // Before this fix, the samples were re-uploaded on every app start and overwrote
-            // real changes (deactivated equipment, issued/returned reservations, etc.).
-            FirebaseManager.isCollectionEmpty("users") { empty ->
-                if (empty) seedUsers.forEach { FirebaseManager.saveUserToFirebase(it) }
-            }
-            FirebaseManager.isCollectionEmpty("equipment") { empty ->
-                if (empty) seedEquipment.forEach { FirebaseManager.saveEquipmentToFirebase(it) }
-            }
-            FirebaseManager.isCollectionEmpty("reservations") { empty ->
-                if (empty) seedReservations.forEach { FirebaseManager.saveReservationToFirebase(it) }
-            }
-
-            // Attach Real-Time Listeners for Firebase Firestore READ
-            FirebaseManager.listenToUsers { remoteUsers ->
-                if (remoteUsers.isNotEmpty()) {
-                    remoteUsers.forEach { remoteUser ->
-                        val idx = users.indexOfFirst {
-                            it.email.equals(remoteUser.email, ignoreCase = true) || it.userId == remoteUser.userId
-                        }
-                        if (idx != -1) {
-                            users[idx] = remoteUser
-                        } else {
-                            users.add(remoteUser)
-                        }
-                    }
-                    notifyChanged()
-                }
-            }
-
-            // Firestore is the source of truth: replace the local list with what Firestore has,
-            // so stale sample data and records deleted on another phone don't linger locally.
-            FirebaseManager.listenToEquipment { remoteList ->
-                if (remoteList.isNotEmpty()) {
-                    equipmentList.clear()
-                    equipmentList.addAll(remoteList)
-                    notifyChanged()
-                }
-            }
-
-            FirebaseManager.listenToReservations { remoteReservations ->
-                if (remoteReservations.isNotEmpty()) {
-                    reservations.clear()
-                    reservations.addAll(remoteReservations)
-                    notifyChanged()
-                }
-            }
-        } catch (_: Throwable) {
-            // Safe fallback for unmocked Android JVM environment during unit tests
+    /** Stops all listeners and clears cached data (called on logout). */
+    fun endSession() {
+        listenerRemovers.forEach { remove -> remove() }
+        listenerRemovers.clear()
+        sessionUser = null
+        if (firebaseMode) {
+            equipmentList.clear()
+            reservations.clear()
+            activeSlots.clear()
         }
     }
 
-    // --- Users ---
+    private fun <T> MutableList<T>.replaceWith(items: List<T>) {
+        clear()
+        addAll(items)
+    }
+
+    // ------------------------------------------------------------------
+    // Users (local/test mode only; real accounts live in Firebase)
+    // ------------------------------------------------------------------
+
     fun getUsers(): List<User> = users.toList()
 
-    fun getUserByEmail(email: String): User? {
-        return users.find { it.email.equals(email, ignoreCase = true) }
-    }
+    // ------------------------------------------------------------------
+    // Equipment
+    // ------------------------------------------------------------------
 
-    fun registerStudent(
-        prefix: String,
-        firstName: String,
-        middleName: String,
-        lastName: String,
-        email: String,
-        password: String,
-        studentId: String
-    ): Result<User> {
-        if (firstName.isBlank() || lastName.isBlank() || email.isBlank() || password.isBlank() || studentId.isBlank()) {
-            return Result.failure(IllegalArgumentException("First name, last name, email, password, and student ID are required."))
-        }
-        if (users.any { it.email.equals(email, ignoreCase = true) }) {
-            return Result.failure(IllegalArgumentException("An account with this email already exists."))
-        }
-        val cleanName = "$firstName $lastName".lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-        val nameTag = if (cleanName.isNotBlank()) cleanName else email.substringBefore("@").lowercase().replace(Regex("[^a-z0-9]+"), "_")
-        val dateStr = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-        val customUserId = "std_${nameTag}_$dateStr"
-
-        val newUser = User(
-            userId = customUserId,
-            prefix = prefix.trim(),
-            firstName = firstName.trim(),
-            middleName = middleName.trim(),
-            lastName = lastName.trim(),
-            email = email.trim(),
-            password = password.trim(),
-            studentId = studentId.trim(),
-            role = UserRole.STUDENT
-        )
-        users.add(newUser)
-
-        try {
-            FirebaseManager.saveUserToFirebase(newUser)
-        } catch (_: Throwable) {}
-
-        return Result.success(newUser)
-    }
-
-    fun addOrUpdateUser(user: User) {
-        users.removeAll { it.email.equals(user.email, ignoreCase = true) || it.userId == user.userId }
-        users.add(user)
-        try {
-            FirebaseManager.saveUserToFirebase(user)
-        } catch (_: Throwable) {}
-    }
-
-    fun resetUserPassword(email: String, newPassword: String): Result<User> {
-        val matches = users.filter { it.email.equals(email, ignoreCase = true) }
-        if (matches.isEmpty()) {
-            return Result.failure(IllegalArgumentException("No registered account found with email: $email"))
-        }
-
-        users.indices.forEach { i ->
-            if (users[i].email.equals(email, ignoreCase = true)) {
-                val updated = users[i].copy(password = newPassword.trim())
-                users[i] = updated
-                try {
-                    FirebaseManager.saveUserToFirebase(updated)
-                } catch (_: Throwable) {}
-            }
-        }
-
-        val finalUser = users.find { it.email.equals(email, ignoreCase = true) }!!
-        return Result.success(finalUser)
-    }
-
-    // --- Equipment ---
     fun getAllEquipment(includeInactive: Boolean = false): List<Equipment> {
-        return if (includeInactive) equipmentList.toList() else equipmentList.filter { it.isActive }
+        val sorted = equipmentList.sortedBy { it.name.lowercase() }
+        return if (includeInactive) sorted else sorted.filter { it.isActive }
     }
 
-    fun getEquipmentById(equipmentId: String): Equipment? {
-        return equipmentList.find { it.equipmentId == equipmentId }
-    }
+    fun getEquipmentById(equipmentId: String): Equipment? =
+        equipmentList.find { it.equipmentId == equipmentId }
 
     fun getCategories(): List<String> {
-        val categories = equipmentList.map { it.category }.distinct().sorted()
+        val categories = equipmentList.filter { it.isActive }.map { it.category }.distinct().sorted()
         return listOf("All") + categories
     }
 
-    fun calculateAvailableQuantity(equipmentId: String, startAt: Long, endAt: Long, excludeReservationId: String? = null): Int {
-        val eq = getEquipmentById(equipmentId) ?: return 0
-        if (!eq.isActive) return 0
-
-        val overlappingReservations = reservations.filter { res ->
-            (res.equipmentId == equipmentId || res.equipmentName.equals(eq.name, ignoreCase = true)) &&
-                    res.reservationId != excludeReservationId &&
-                    (res.status == ReservationStatus.RESERVED || res.status == ReservationStatus.ISSUED) &&
-                    (startAt < res.endAt && endAt > res.startAt)
-        }
-
-        val reservedQuantity = overlappingReservations.sumOf { it.quantity }
-        val available = eq.totalQuantity - reservedQuantity
-        return if (available < 0) 0 else available
-    }
-
-    // --- Reservations ---
-    fun getReservationsForUser(userId: String): List<Reservation> {
-        return reservations.filter { it.userId == userId }.sortedByDescending { it.createdAt }
-    }
-
-    fun getAllReservations(): List<Reservation> {
-        return reservations.sortedByDescending { it.createdAt }
-    }
-
-    fun createReservation(
-        userId: String,
-        studentName: String,
-        equipmentId: String,
-        quantity: Int,
-        startAt: Long,
-        endAt: Long
-    ): Result<Reservation> {
-        val eq = getEquipmentById(equipmentId)
-            ?: return Result.failure(IllegalArgumentException("Equipment not found."))
-
-        if (!eq.isActive) {
-            return Result.failure(IllegalStateException("Equipment is deactivated and unavailable for reservation."))
-        }
-
-        val now = System.currentTimeMillis() - 60_000
-        if (startAt < now) {
-            return Result.failure(IllegalArgumentException("Reservation start time must be in the future."))
-        }
-
-        if (endAt <= startAt) {
-            return Result.failure(IllegalArgumentException("End time must be later than start time."))
-        }
-
-        val maxDurationMs = eq.maxDurationHours * 3600_000L
-        if ((endAt - startAt) > maxDurationMs) {
-            return Result.failure(IllegalArgumentException("Reservation duration exceeds maximum allowed (${eq.maxDurationHours} hours)."))
-        }
-
-        if (quantity < 1) {
-            return Result.failure(IllegalArgumentException("Quantity must be at least 1."))
-        }
-
-        if (quantity > eq.maxPerStudent) {
-            return Result.failure(IllegalArgumentException("Requested quantity exceeds maximum limit per student (${eq.maxPerStudent} units)."))
-        }
-
-        val availableStock = calculateAvailableQuantity(equipmentId, startAt, endAt)
-        if (quantity > availableStock) {
-            return Result.failure(IllegalStateException("Insufficient stock available for the requested time window. Available units: $availableStock."))
-        }
-
-        val cleanEqName = eq.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
-        val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(startAt))
-        // Short random suffix so two bookings for the same item and start time never share an ID
-        // (before this fix, the second booking overwrote the first one in Firestore).
-        val shortId = UUID.randomUUID().toString().take(4)
-        val customResId = "res_${cleanEqName}_${dateStr}_$shortId"
-
-        val newReservation = Reservation(
-            reservationId = customResId,
-            userId = userId,
-            studentName = studentName,
-            equipmentId = equipmentId,
-            equipmentName = eq.name,
-            quantity = quantity,
-            startAt = startAt,
-            endAt = endAt,
-            status = ReservationStatus.RESERVED,
-            createdAt = System.currentTimeMillis()
-        )
-
-        reservations.add(0, newReservation)
-        try {
-            FirebaseManager.saveReservationToFirebase(newReservation)
-        } catch (_: Throwable) {}
-        return Result.success(newReservation)
-    }
-
-    fun cancelReservationByStudent(reservationId: String, userId: String): Result<Unit> {
-        val index = reservations.indexOfFirst { it.reservationId == reservationId }
-        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
-
-        val res = reservations[index]
-        if (res.userId != userId) {
-            return Result.failure(SecurityException("You can only cancel your own reservations."))
-        }
-
-        if (res.status != ReservationStatus.RESERVED) {
-            return Result.failure(IllegalStateException("Only RESERVED bookings can be cancelled."))
-        }
-
-        if (res.startAt <= System.currentTimeMillis()) {
-            return Result.failure(IllegalStateException("Cannot cancel a reservation that has already reached or passed its start time."))
-        }
-
-        val updated = res.copy(
-            status = ReservationStatus.CANCELLED,
-            cancelReason = "Cancelled by student before start time"
-        )
-        reservations[index] = updated
-        try {
-            FirebaseManager.saveReservationToFirebase(updated)
-        } catch (_: Throwable) {}
-        return Result.success(Unit)
-    }
-
-    fun issueReservation(reservationId: String): Result<Unit> {
-        val index = reservations.indexOfFirst { it.reservationId == reservationId }
-        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
-
-        val res = reservations[index]
-        if (res.status != ReservationStatus.RESERVED) {
-            return Result.failure(IllegalStateException("Only RESERVED bookings can be marked as ISSUED."))
-        }
-
-        val updated = res.copy(
-            status = ReservationStatus.ISSUED,
-            issuedAt = System.currentTimeMillis()
-        )
-        reservations[index] = updated
-        try {
-            FirebaseManager.saveReservationToFirebase(updated)
-        } catch (_: Throwable) {}
-        return Result.success(Unit)
-    }
-
-    fun returnReservation(reservationId: String): Result<Unit> {
-        val index = reservations.indexOfFirst { it.reservationId == reservationId }
-        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
-
-        val res = reservations[index]
-        if (res.status != ReservationStatus.ISSUED) {
-            return Result.failure(IllegalStateException("Only ISSUED equipment can be marked as RETURNED."))
-        }
-
-        val updated = res.copy(
-            status = ReservationStatus.RETURNED,
-            returnedAt = System.currentTimeMillis()
-        )
-        reservations[index] = updated
-        try {
-            FirebaseManager.saveReservationToFirebase(updated)
-        } catch (_: Throwable) {}
-        return Result.success(Unit)
-    }
-
-    fun cancelReservationByStaff(reservationId: String, reason: String): Result<Unit> {
-        if (reason.isBlank()) {
-            return Result.failure(IllegalArgumentException("A cancellation reason must be provided."))
-        }
-        val index = reservations.indexOfFirst { it.reservationId == reservationId }
-        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
-
-        val res = reservations[index]
-        if (res.status != ReservationStatus.RESERVED) {
-            return Result.failure(IllegalStateException("Only RESERVED bookings can be cancelled."))
-        }
-
-        val updated = res.copy(
-            status = ReservationStatus.CANCELLED,
-            cancelReason = reason.trim()
-        )
-        reservations[index] = updated
-        try {
-            FirebaseManager.saveReservationToFirebase(updated)
-        } catch (_: Throwable) {}
-        return Result.success(Unit)
-    }
-
-    fun deleteReservation(reservationId: String): Result<Unit> {
-        val index = reservations.indexOfFirst { it.reservationId == reservationId }
-        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
-
-        val res = reservations[index]
-        if (res.status != ReservationStatus.RETURNED && res.status != ReservationStatus.CANCELLED) {
-            return Result.failure(IllegalStateException("Only CANCELLED or RETURNED activity records can be deleted."))
-        }
-
-        reservations.removeAt(index)
-        try {
-            FirebaseManager.deleteReservationFromFirebase(reservationId)
-        } catch (_: Throwable) {}
-        return Result.success(Unit)
-    }
-
-    // --- Manage Equipment (Staff) ---
     fun saveEquipment(
         equipmentId: String?,
         name: String,
@@ -583,8 +167,11 @@ object SportsRepository {
         if (totalQuantity <= 0 || maxPerStudent <= 0 || maxDurationHours <= 0) {
             return Result.failure(IllegalArgumentException("Quantities and duration limits must be greater than zero."))
         }
+        if (maxPerStudent > totalQuantity) {
+            return Result.failure(IllegalArgumentException("Max per student cannot be greater than the total quantity."))
+        }
 
-        val updatedEq = if (equipmentId.isNullOrBlank()) {
+        val saved = if (equipmentId.isNullOrBlank()) {
             Equipment(
                 equipmentId = "eq_${UUID.randomUUID().toString().take(6)}",
                 name = name.trim(),
@@ -608,32 +195,408 @@ object SportsRepository {
             ).also { equipmentList[index] = it }
         }
 
-        try {
-            FirebaseManager.saveEquipmentToFirebase(updatedEq)
-        } catch (_: Throwable) {}
-        return Result.success(updatedEq)
+        if (firebaseMode) FirebaseManager.saveEquipment(saved, ::reportError)
+        return Result.success(saved)
     }
 
+    /** Deactivated equipment cannot be reserved, but its reservation history is kept (BR-06). */
     fun toggleEquipmentActive(equipmentId: String): Result<Equipment> {
         val index = equipmentList.indexOfFirst { it.equipmentId == equipmentId }
         if (index == -1) return Result.failure(IllegalArgumentException("Equipment not found."))
 
-        val eq = equipmentList[index]
-        val updated = eq.copy(isActive = !eq.isActive)
+        val updated = equipmentList[index].let { it.copy(isActive = !it.isActive) }
         equipmentList[index] = updated
-
-        try {
-            FirebaseManager.saveEquipmentToFirebase(updated)
-        } catch (_: Throwable) {}
+        if (firebaseMode) FirebaseManager.saveEquipment(updated, ::reportError)
         return Result.success(updated)
     }
 
+    /** Equipment can be deleted only when no reservation record refers to it (FR-08, BR-06). */
     fun deleteEquipment(equipmentId: String): Result<Unit> {
-        val isReferenced = reservations.any { it.equipmentId == equipmentId }
+        if (equipmentList.none { it.equipmentId == equipmentId }) {
+            return Result.failure(IllegalArgumentException("Equipment not found."))
+        }
+        val isReferenced = reservations.any { it.equipmentId == equipmentId } ||
+            activeSlots.any { it.equipmentId == equipmentId }
         if (isReferenced) {
             return Result.failure(IllegalStateException("Cannot delete equipment because existing reservation records refer to it. Deactivate the equipment instead."))
         }
-        equipmentList.removeIf { it.equipmentId == equipmentId }
+        equipmentList.removeAll { it.equipmentId == equipmentId }
+        if (firebaseMode) FirebaseManager.deleteEquipment(equipmentId, ::reportError)
         return Result.success(Unit)
+    }
+
+    // ------------------------------------------------------------------
+    // Availability (FR-03, FR-04, BR-01, BR-02)
+    // ------------------------------------------------------------------
+
+    /**
+     * Available = totalQuantity minus the quantities of RESERVED and ISSUED bookings for
+     * the same equipment whose windows overlap [startAt, endAt). Back-to-back windows do
+     * not overlap. CANCELLED and RETURNED bookings are not counted.
+     */
+    fun calculateAvailableQuantity(
+        equipmentId: String,
+        startAt: Long,
+        endAt: Long,
+        excludeReservationId: String? = null
+    ): Int {
+        val eq = getEquipmentById(equipmentId) ?: return 0
+        if (!eq.isActive) return 0
+
+        val bookings = if (firebaseMode) {
+            activeSlots.toList()
+        } else {
+            reservations.map { BookingSlot.from(it) }.filter { it.active }
+        }
+        val used = bookings
+            .filter { it.equipmentId == equipmentId && it.reservationId != excludeReservationId }
+            .filter { it.overlaps(startAt, endAt) }
+            .sumOf { it.quantity }
+        return (eq.totalQuantity - used).coerceAtLeast(0)
+    }
+
+    /**
+     * Checks BR-03 and BR-04 for a new reservation. Returns an error message, or null if
+     * the request is valid. Availability (BR-01) is checked separately.
+     */
+    fun validateReservationRequest(
+        equipment: Equipment,
+        quantity: Int,
+        startAt: Long,
+        endAt: Long,
+        now: Long = System.currentTimeMillis()
+    ): String? {
+        if (!equipment.isActive) return "Equipment is deactivated and unavailable for reservation."
+        if (startAt < now - 60_000) return "Reservation start time must be in the future."
+        if (endAt <= startAt) return "End time must be later than start time."
+        if ((endAt - startAt) > equipment.maxDurationHours * 3_600_000L) {
+            return "Reservation duration exceeds maximum allowed (${equipment.maxDurationHours} hours)."
+        }
+        if (quantity < 1) return "Quantity must be at least 1."
+        if (quantity > equipment.maxPerStudent) {
+            return "Requested quantity exceeds maximum limit per student (${equipment.maxPerStudent} units)."
+        }
+        return null
+    }
+
+    // ------------------------------------------------------------------
+    // Reservations
+    // ------------------------------------------------------------------
+
+    fun getReservationsForUser(userId: String): List<Reservation> =
+        reservations.filter { it.userId == userId }.sortedByDescending { it.createdAt }
+
+    fun getAllReservations(): List<Reservation> =
+        reservations.sortedByDescending { it.createdAt }
+
+    /**
+     * Creates a reservation (FR-05). Rules are checked locally first for a fast answer;
+     * on a phone the save then goes through FirebaseManager.createReservationSafely,
+     * which re-checks stock on the server inside a transaction. The result is delivered
+     * through onResult (immediately in local mode).
+     */
+    fun createReservation(
+        userId: String,
+        studentName: String,
+        equipmentId: String,
+        quantity: Int,
+        startAt: Long,
+        endAt: Long,
+        ownerUid: String = "",
+        onResult: (Result<Reservation>) -> Unit
+    ) {
+        val eq = getEquipmentById(equipmentId)
+        if (eq == null) {
+            onResult(Result.failure(IllegalArgumentException("Equipment not found.")))
+            return
+        }
+
+        val error = validateReservationRequest(eq, quantity, startAt, endAt)
+        if (error != null) {
+            onResult(Result.failure(IllegalArgumentException(error)))
+            return
+        }
+
+        val availableStock = calculateAvailableQuantity(equipmentId, startAt, endAt)
+        if (quantity > availableStock) {
+            onResult(Result.failure(IllegalStateException(
+                "Insufficient stock available for the requested time window. Available units: $availableStock."
+            )))
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val newReservation = Reservation(
+            // Final RES-yyyyMMdd-NNNN number is assigned when it is saved
+            reservationId = if (firebaseMode) "" else nextLocalReservationId(now),
+            userId = userId,
+            ownerUid = ownerUid,
+            studentName = studentName,
+            equipmentId = equipmentId,
+            equipmentName = eq.name,
+            quantity = quantity,
+            startAt = startAt,
+            endAt = endAt,
+            status = ReservationStatus.RESERVED,
+            createdAt = now
+        )
+
+        if (!firebaseMode) {
+            reservations.add(0, newReservation)
+            onResult(Result.success(newReservation))
+            return
+        }
+
+        FirebaseManager.createReservationSafely(newReservation, eq.totalQuantity, onResult = { result ->
+            result.fold(
+                onSuccess = { saved ->
+                    // Show it right away; the Firestore listener will confirm it shortly.
+                    if (reservations.none { it.reservationId == saved.reservationId }) {
+                        reservations.add(0, saved)
+                    }
+                    if (activeSlots.none { it.reservationId == saved.reservationId }) {
+                        activeSlots.add(BookingSlot.from(saved))
+                    }
+                    notifyChanged()
+                    onResult(Result.success(saved))
+                },
+                onFailure = { e -> onResult(Result.failure(e)) }
+            )
+        })
+    }
+
+    /**
+     * Local/test mode only: next RES-yyyyMMdd-NNNN for the day the booking is made.
+     * (On a phone the number comes from Firestore counters/ inside the save transaction.)
+     */
+    private fun nextLocalReservationId(createdAt: Long): String {
+        val dateKey = IdFormats.dateKey(createdAt)
+        val last = reservations.mapNotNull { IdFormats.reservationNumber(it.reservationId, dateKey) }
+            .maxOrNull() ?: 0L
+        return IdFormats.reservationId(dateKey, last + 1)
+    }
+
+    /** Student cancels their own RESERVED booking before startAt (FR-07, BR-05, BR-06). */
+    fun cancelReservationByStudent(reservationId: String, userId: String): Result<Unit> {
+        val index = reservations.indexOfFirst { it.reservationId == reservationId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
+
+        val res = reservations[index]
+        if (res.userId != userId) {
+            return Result.failure(SecurityException("You can only cancel your own reservations."))
+        }
+        if (res.status != ReservationStatus.RESERVED) {
+            return Result.failure(IllegalStateException("Only RESERVED bookings can be cancelled."))
+        }
+        if (res.startAt <= System.currentTimeMillis()) {
+            return Result.failure(IllegalStateException("Cannot cancel a reservation that has already reached or passed its start time."))
+        }
+
+        val reason = "Cancelled by student before start time"
+        applyStatusChange(
+            index,
+            res.copy(status = ReservationStatus.CANCELLED, cancelReason = reason),
+            mapOf("status" to ReservationStatus.CANCELLED.name, "cancelReason" to reason),
+            freesUnits = true
+        )
+        return Result.success(Unit)
+    }
+
+    /** Staff marks RESERVED as ISSUED at pickup (FR-10, BR-05). */
+    fun issueReservation(reservationId: String): Result<Unit> {
+        val index = reservations.indexOfFirst { it.reservationId == reservationId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
+
+        val res = reservations[index]
+        if (res.status != ReservationStatus.RESERVED) {
+            return Result.failure(IllegalStateException("Only RESERVED bookings can be marked as ISSUED."))
+        }
+
+        val now = System.currentTimeMillis()
+        applyStatusChange(
+            index,
+            res.copy(status = ReservationStatus.ISSUED, issuedAt = now),
+            mapOf("status" to ReservationStatus.ISSUED.name, "issuedAt" to now),
+            freesUnits = false
+        )
+        return Result.success(Unit)
+    }
+
+    /** Staff marks ISSUED as RETURNED when the equipment comes back (FR-10, BR-05). */
+    fun returnReservation(reservationId: String): Result<Unit> {
+        val index = reservations.indexOfFirst { it.reservationId == reservationId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
+
+        val res = reservations[index]
+        if (res.status != ReservationStatus.ISSUED) {
+            return Result.failure(IllegalStateException("Only ISSUED equipment can be marked as RETURNED."))
+        }
+
+        val now = System.currentTimeMillis()
+        applyStatusChange(
+            index,
+            res.copy(status = ReservationStatus.RETURNED, returnedAt = now),
+            mapOf("status" to ReservationStatus.RETURNED.name, "returnedAt" to now),
+            freesUnits = true
+        )
+        return Result.success(Unit)
+    }
+
+    /** Staff cancels a RESERVED booking with a reason shown to the student (FR-12). */
+    fun cancelReservationByStaff(reservationId: String, reason: String): Result<Unit> {
+        if (reason.isBlank()) {
+            return Result.failure(IllegalArgumentException("A cancellation reason must be provided."))
+        }
+        val index = reservations.indexOfFirst { it.reservationId == reservationId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
+
+        val res = reservations[index]
+        if (res.status != ReservationStatus.RESERVED) {
+            return Result.failure(IllegalStateException("Only RESERVED bookings can be cancelled."))
+        }
+
+        val cleanReason = reason.trim()
+        applyStatusChange(
+            index,
+            res.copy(status = ReservationStatus.CANCELLED, cancelReason = cleanReason),
+            mapOf("status" to ReservationStatus.CANCELLED.name, "cancelReason" to cleanReason),
+            freesUnits = true
+        )
+        return Result.success(Unit)
+    }
+
+    /** Staff removes a finished (RETURNED or CANCELLED) record. */
+    fun deleteReservation(reservationId: String): Result<Unit> {
+        val index = reservations.indexOfFirst { it.reservationId == reservationId }
+        if (index == -1) return Result.failure(IllegalArgumentException("Reservation not found."))
+
+        val res = reservations[index]
+        if (res.status != ReservationStatus.RETURNED && res.status != ReservationStatus.CANCELLED) {
+            return Result.failure(IllegalStateException("Only CANCELLED or RETURNED activity records can be deleted."))
+        }
+
+        reservations.removeAt(index)
+        if (firebaseMode) FirebaseManager.deleteReservation(reservationId, ::reportError)
+        return Result.success(Unit)
+    }
+
+    private fun applyStatusChange(
+        index: Int,
+        updated: Reservation,
+        firestoreFields: Map<String, Any?>,
+        freesUnits: Boolean
+    ) {
+        reservations[index] = updated
+        if (!firebaseMode) return
+
+        val hasActiveSlot = activeSlots.any { it.reservationId == updated.reservationId }
+        if (freesUnits) activeSlots.removeAll { it.reservationId == updated.reservationId }
+        FirebaseManager.updateReservation(
+            reservationId = updated.reservationId,
+            fields = firestoreFields,
+            deactivateSlot = freesUnits && hasActiveSlot,
+            onError = ::reportError
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Local sample data (unit tests / no Firebase only)
+    // ------------------------------------------------------------------
+
+    /** Resets the in-memory sample data so each unit test starts clean. Local mode only. */
+    internal fun resetLocalDataForTests() {
+        if (firebaseMode) return
+        users.clear()
+        equipmentList.clear()
+        reservations.clear()
+        seedMockData()
+    }
+
+    /** Adds a reservation directly (for test cases such as "already started"). Local mode only. */
+    internal fun insertReservationForTests(reservation: Reservation) {
+        if (firebaseMode) return
+        reservations.add(reservation)
+    }
+
+    private fun seedMockData() {
+        val student1 = User(
+            userId = "user_fornolles_17425546",
+            authUid = "uid_sample_student_1",
+            prefix = "Mr.",
+            firstName = "Aljohn",
+            lastName = "Fornolles",
+            email = "student@uc.edu.ph",
+            studentId = "17425546",
+            role = UserRole.STUDENT
+        )
+        val student2 = User(
+            userId = "user_santos_17425001",
+            authUid = "uid_sample_student_2",
+            prefix = "Ms.",
+            firstName = "Maria",
+            middleName = "Clara",
+            lastName = "Santos",
+            email = "maria@uc.edu.ph",
+            studentId = "17425001",
+            role = UserRole.STUDENT
+        )
+        val staff1 = User(
+            userId = "user_admin_staff0001",
+            authUid = "uid_sample_staff_1",
+            prefix = "Mr.",
+            firstName = "Sports Office",
+            lastName = "Admin",
+            email = "staff@uc.edu.ph",
+            role = UserRole.STAFF
+        )
+        users.addAll(listOf(student1, student2, staff1))
+
+        val eq1 = Equipment("eq_1", "Basketball (Molten GG7X)", "Balls",
+            "Official size 7 indoor/outdoor synthetic leather basketball.", totalQuantity = 10, maxPerStudent = 2, maxDurationHours = 4)
+        val eq2 = Equipment("eq_2", "Volleyball (Mikasa V200W)", "Balls",
+            "Official competition 18-panel aerodynamically designed volleyball.", totalQuantity = 8, maxPerStudent = 2, maxDurationHours = 4)
+        val eq3 = Equipment("eq_3", "Badminton Racket (Yonex Astrox)", "Rackets",
+            "Lightweight graphite badminton racket suitable for practice.", totalQuantity = 12, maxPerStudent = 2, maxDurationHours = 3)
+        val eq4 = Equipment("eq_4", "Table Tennis Paddle (Butterfly)", "Rackets",
+            "Standard table tennis paddle with ITTF-approved rubber.", totalQuantity = 6, maxPerStudent = 2, maxDurationHours = 2)
+        val eq5 = Equipment("eq_5", "Tournament Chess Set", "Board Games",
+            "Weighted plastic chess pieces with foldable vinyl board.", totalQuantity = 5, maxPerStudent = 1, maxDurationHours = 4)
+        val eq6 = Equipment("eq_6", "Fencing Protective Mask", "Protective Gear",
+            "CE 350N rated mesh fencing mask for PE practice.", totalQuantity = 4, maxPerStudent = 1, maxDurationHours = 3)
+        equipmentList.addAll(listOf(eq1, eq2, eq3, eq4, eq5, eq6))
+
+        val now = System.currentTimeMillis()
+        val hourMs = 3_600_000L
+
+        // Sample bookings, numbered RES-<yyyyMMdd>-<NNNN> by the day each was made
+        fun sample(
+            student: User, eq: Equipment, qty: Int, start: Long, end: Long,
+            status: ReservationStatus, createdAt: Long,
+            issuedAt: Long? = null, returnedAt: Long? = null, cancelReason: String? = null
+        ): Reservation = Reservation(
+            nextLocalReservationId(createdAt), student.userId, student.fullName,
+            eq.equipmentId, eq.name, qty, start, end, status, createdAt,
+            issuedAt, returnedAt, cancelReason, ownerUid = student.authUid
+        ).also { reservations.add(it) }
+
+        sampleReservationIds = listOf(
+            // [0] Upcoming RESERVED
+            sample(student1, eq1, 2, now + 2 * hourMs, now + 5 * hourMs,
+                ReservationStatus.RESERVED, createdAt = now - hourMs),
+            // [1] Currently ISSUED
+            sample(student1, eq3, 1, now - hourMs, now + 2 * hourMs,
+                ReservationStatus.ISSUED, createdAt = now - 3 * hourMs, issuedAt = now - hourMs),
+            // [2] OVERDUE (ISSUED, end time passed, not returned)
+            sample(student2, eq2, 2, now - 5 * hourMs, now - 2 * hourMs,
+                ReservationStatus.ISSUED, createdAt = now - 6 * hourMs, issuedAt = now - 5 * hourMs),
+            // [3] RETURNED
+            sample(student1, eq4, 1, now - 24 * hourMs, now - 22 * hourMs,
+                ReservationStatus.RETURNED, createdAt = now - 25 * hourMs,
+                issuedAt = now - 24 * hourMs, returnedAt = now - 22 * hourMs),
+            // [4] CANCELLED
+            sample(student2, eq5, 1, now + 24 * hourMs, now + 26 * hourMs,
+                ReservationStatus.CANCELLED, createdAt = now - 2 * hourMs,
+                cancelReason = "Student schedule conflict")
+        ).map { it.reservationId }
     }
 }

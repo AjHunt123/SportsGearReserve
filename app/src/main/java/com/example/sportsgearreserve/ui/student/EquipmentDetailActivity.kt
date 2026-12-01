@@ -61,6 +61,29 @@ class EquipmentDetailActivity : AppCompatActivity() {
         recalculateAndCheckAvailability()
     }
 
+    // Re-check availability live when other students book or cancel
+    private val repoChangeListener: () -> Unit = {
+        if (!isFinishing) recalculateAndCheckAvailability()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        SportsRepository.addChangeListener(repoChangeListener)
+        recalculateAndCheckAvailability()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        SportsRepository.removeChangeListener(repoChangeListener)
+    }
+
+    private fun setSubmitting(submitting: Boolean) {
+        binding.btnSubmitReservation.isEnabled = !submitting
+        binding.btnSubmitReservation.text = if (submitting) "Saving…" else submitButtonText
+    }
+
+    private var submitButtonText: CharSequence = "Reserve"
+
     private fun setupToolbar() {
         setSupportActionBar(binding.toolbar)
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
@@ -194,6 +217,7 @@ class EquipmentDetailActivity : AppCompatActivity() {
     }
 
     private fun setupSubmitButton() {
+        submitButtonText = binding.btnSubmitReservation.text
         binding.btnSubmitReservation.setOnClickListener {
             val user = currentUser
             val eq = equipment
@@ -209,30 +233,41 @@ class EquipmentDetailActivity : AppCompatActivity() {
             val endAt = timeWindow[1]
 
             val qtyStr = binding.etQuantity.text.toString().trim()
-            val qty = qtyStr.toIntOrNull() ?: 1
 
-            val result = SportsRepository.createReservation(
+            val qty = qtyStr.toIntOrNull()
+            if (qty == null) {
+                Toast.makeText(this, "Please enter a whole-number quantity.", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            // Disable the button while the server re-checks stock and saves (FR-05)
+            setSubmitting(true)
+            SportsRepository.createReservation(
                 userId = user.userId,
+                ownerUid = user.authUid,
                 studentName = user.fullName,
                 equipmentId = eq.equipmentId,
                 quantity = qty,
                 startAt = startAt,
                 endAt = endAt
-            )
-
-            result.fold(
-                onSuccess = {
-                    Toast.makeText(this, "Reservation created successfully!", Toast.LENGTH_SHORT).show()
-                    val intent = Intent(this, StudentMainActivity::class.java)
-                    intent.putExtra("NAVIGATE_TO_TAB", "MY_RESERVATIONS")
-                    intent.flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-                    startActivity(intent)
-                    finish()
-                },
-                onFailure = { error ->
-                    Toast.makeText(this, error.message ?: "Failed to create reservation.", Toast.LENGTH_LONG).show()
-                }
-            )
+            ) { result ->
+                if (isFinishing || isDestroyed) return@createReservation
+                setSubmitting(false)
+                result.fold(
+                    onSuccess = {
+                        Toast.makeText(this, "Reservation created successfully!", Toast.LENGTH_SHORT).show()
+                        val intent = Intent(this, StudentMainActivity::class.java)
+                        intent.putExtra("NAVIGATE_TO_TAB", "MY_RESERVATIONS")
+                        intent.flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+                        startActivity(intent)
+                        finish()
+                    },
+                    onFailure = { error ->
+                        recalculateAndCheckAvailability()
+                        Toast.makeText(this, error.message ?: "Failed to create reservation.", Toast.LENGTH_LONG).show()
+                    }
+                )
+            }
         }
     }
 }

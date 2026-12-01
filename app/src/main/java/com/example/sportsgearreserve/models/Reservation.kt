@@ -2,6 +2,10 @@ package com.example.sportsgearreserve.models
 
 import java.io.Serializable
 
+/**
+ * reservationId follows RES-<yyyyMMdd>-<0001> (see IdFormats).
+ * userId is the student's readable users/ document ID, e.g. user_fornolles_23231212.
+ */
 data class Reservation(
     val reservationId: String,
     val userId: String,
@@ -15,7 +19,9 @@ data class Reservation(
     val createdAt: Long = System.currentTimeMillis(),
     val issuedAt: Long? = null,
     val returnedAt: Long? = null,
-    val cancelReason: String? = null
+    val cancelReason: String? = null,
+    /** Firebase Auth UID of the student who booked (used by the security rules). */
+    val ownerUid: String = ""
 ) : Serializable {
 
     val isOverdue: Boolean

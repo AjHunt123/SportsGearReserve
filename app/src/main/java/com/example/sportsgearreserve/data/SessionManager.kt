@@ -12,6 +12,7 @@ class SessionManager(context: Context) {
     fun saveUser(user: User) {
         prefs.edit().apply {
             putString("USER_ID", user.userId)
+            putString("AUTH_UID", user.authUid)
             putString("PREFIX", user.prefix)
             putString("FIRST_NAME", user.firstName)
             putString("MIDDLE_NAME", user.middleName)
@@ -26,6 +27,8 @@ class SessionManager(context: Context) {
 
     fun getUser(): User? {
         val userId = prefs.getString("USER_ID", null) ?: return null
+        // Sessions saved by older versions have no AUTH_UID: force a fresh sign-in
+        val authUid = prefs.getString("AUTH_UID", null) ?: return null
         val prefix = prefs.getString("PREFIX", "") ?: ""
         val firstName = prefs.getString("FIRST_NAME", "") ?: ""
         val middleName = prefs.getString("MIDDLE_NAME", "") ?: ""
@@ -36,6 +39,7 @@ class SessionManager(context: Context) {
         val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.STUDENT }
         return User(
             userId = userId,
+            authUid = authUid,
             prefix = prefix,
             firstName = firstName,
             middleName = middleName,

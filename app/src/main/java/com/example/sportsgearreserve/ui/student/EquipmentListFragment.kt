@@ -72,15 +72,21 @@ class EquipmentListFragment : Fragment() {
         binding.rvEquipmentList.adapter = adapter
     }
 
+    // Categories currently shown as chips; rebuilt when Firestore data changes them
+    private var shownCategories: List<String> = emptyList()
+
     private fun setupCategoryChips() {
         val categories = SportsRepository.getCategories()
+        if (categories == shownCategories) return
+        shownCategories = categories
+        if (selectedCategory !in categories) selectedCategory = "All"
         binding.chipGroupCategory.removeAllViews()
 
         for (cat in categories) {
             val chip = Chip(requireContext()).apply {
                 text = cat
                 isCheckable = true
-                isChecked = (cat == "All")
+                isChecked = (cat == selectedCategory)
                 setOnClickListener {
                     selectedCategory = cat
                     filterEquipment()
@@ -103,6 +109,7 @@ class EquipmentListFragment : Fragment() {
 
     private fun loadData() {
         allEquipment = SportsRepository.getAllEquipment(includeInactive = false)
+        setupCategoryChips()
         filterEquipment()
     }
 
