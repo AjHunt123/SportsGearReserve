@@ -9,6 +9,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,6 +69,21 @@ object FirebaseManager {
             .addOnFailureListener { e ->
                 onResult?.invoke(Result.failure(e))
             }
+    }
+
+    // --- Firebase Firestore: Seeding helper ---
+
+    /**
+     * Checks the SERVER (not the offline cache) for whether a collection has any documents.
+     * If the server can't be reached, it reports "not empty" so sample data is never
+     * uploaded by mistake on top of real data.
+     */
+    fun isCollectionEmpty(collection: String, onResult: (Boolean) -> Unit) {
+        db.collection(collection)
+            .limit(1)
+            .get(Source.SERVER)
+            .addOnSuccessListener { snapshot -> onResult(snapshot.isEmpty) }
+            .addOnFailureListener { onResult(false) }
     }
 
     // --- Firebase Firestore: Users Collection Operations ---
