@@ -40,9 +40,21 @@ class ManageEquipmentFragment : Fragment() {
         loadData()
     }
 
+    // Redraws this screen when Firestore sends new data (e.g., right after the app starts,
+    // or when another phone issues/cancels a reservation).
+    private val repoChangeListener: () -> Unit = {
+        if (_binding != null) loadData()
+    }
+
     override fun onResume() {
         super.onResume()
+        SportsRepository.addChangeListener(repoChangeListener)
         loadData()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        SportsRepository.removeChangeListener(repoChangeListener)
     }
 
     private fun setupRecyclerView() {

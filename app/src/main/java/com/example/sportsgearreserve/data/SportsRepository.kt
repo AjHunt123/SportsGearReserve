@@ -16,6 +16,21 @@ object SportsRepository {
     private val equipmentList = mutableListOf<Equipment>()
     private val reservations = mutableListOf<Reservation>()
 
+    // Screens register here so they can redraw when Firestore sends new data
+    private val changeListeners = mutableListOf<() -> Unit>()
+
+    fun addChangeListener(listener: () -> Unit) {
+        if (!changeListeners.contains(listener)) changeListeners.add(listener)
+    }
+
+    fun removeChangeListener(listener: () -> Unit) {
+        changeListeners.remove(listener)
+    }
+
+    private fun notifyChanged() {
+        changeListeners.toList().forEach { it() }
+    }
+
     init {
         seedMockData()
         syncWithFirebase()
@@ -205,15 +220,22 @@ object SportsRepository {
 
     private fun syncWithFirebase() {
         try {
-            // Upload initial users, equipment, and reservations to Firebase Firestore
-            users.forEach { user ->
-                FirebaseManager.saveUserToFirebase(user)
+            // Keep a copy of the sample data before the listeners replace the lists
+            val seedUsers = users.toList()
+            val seedEquipment = equipmentList.toList()
+            val seedReservations = reservations.toList()
+
+            // Upload the sample data ONLY the first time (when the collection is still empty).
+            // Before this fix, the samples were re-uploaded on every app start and overwrote
+            // real changes (deactivated equipment, issued/returned reservations, etc.).
+            FirebaseManager.isCollectionEmpty("users") { empty ->
+                if (empty) seedUsers.forEach { FirebaseManager.saveUserToFirebase(it) }
             }
-            equipmentList.forEach { eq ->
-                FirebaseManager.saveEquipmentToFirebase(eq)
+            FirebaseManager.isCollectionEmpty("equipment") { empty ->
+                if (empty) seedEquipment.forEach { FirebaseManager.saveEquipmentToFirebase(it) }
             }
-            reservations.forEach { res ->
-                FirebaseManager.saveReservationToFirebase(res)
+            FirebaseManager.isCollectionEmpty("reservations") { empty ->
+                if (empty) seedReservations.forEach { FirebaseManager.saveReservationToFirebase(it) }
             }
 
             // Attach Real-Time Listeners for Firebase Firestore READ
@@ -229,32 +251,25 @@ object SportsRepository {
                             users.add(remoteUser)
                         }
                     }
+                    notifyChanged()
                 }
             }
 
+            // Firestore is the source of truth: replace the local list with what Firestore has,
+            // so stale sample data and records deleted on another phone don't linger locally.
             FirebaseManager.listenToEquipment { remoteList ->
                 if (remoteList.isNotEmpty()) {
-                    remoteList.forEach { remoteEq ->
-                        val idx = equipmentList.indexOfFirst { it.equipmentId == remoteEq.equipmentId }
-                        if (idx != -1) {
-                            equipmentList[idx] = remoteEq
-                        } else {
-                            equipmentList.add(remoteEq)
-                        }
-                    }
+                    equipmentList.clear()
+                    equipmentList.addAll(remoteList)
+                    notifyChanged()
                 }
             }
 
             FirebaseManager.listenToReservations { remoteReservations ->
                 if (remoteReservations.isNotEmpty()) {
-                    remoteReservations.forEach { remoteRes ->
-                        val idx = reservations.indexOfFirst { it.reservationId == remoteRes.reservationId }
-                        if (idx != -1) {
-                            reservations[idx] = remoteRes
-                        } else {
-                            reservations.add(0, remoteRes)
-                        }
-                    }
+                    reservations.clear()
+                    reservations.addAll(remoteReservations)
+                    notifyChanged()
                 }
             }
         } catch (_: Throwable) {
@@ -420,7 +435,10 @@ object SportsRepository {
 
         val cleanEqName = eq.name.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
         val dateStr = SimpleDateFormat("yyyyMMdd_HHmm", Locale.getDefault()).format(Date(startAt))
-        val customResId = "res_${cleanEqName}_$dateStr"
+        // Short random suffix so two bookings for the same item and start time never share an ID
+        // (before this fix, the second booking overwrote the first one in Firestore).
+        val shortId = UUID.randomUUID().toString().take(4)
+        val customResId = "res_${cleanEqName}_${dateStr}_$shortId"
 
         val newReservation = Reservation(
             reservationId = customResId,
